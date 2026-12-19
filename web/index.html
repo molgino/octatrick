@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#141414">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Octatrick</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <header class="top">
+    <button id="menuBtn" class="icon" aria-label="Menu">☰</button>
+    <button id="nameBtn" class="name" aria-label="Rename project"></button>
+    <div class="bpm" id="bpmBox" aria-label="Tempo">
+      <button class="icon small" data-bpm="-1" aria-label="Slower">−</button>
+      <span id="bpmVal">120</span>
+      <button class="icon small" data-bpm="1" aria-label="Faster">+</button>
+    </div>
+  </header>
+
+  <section class="transport">
+    <button id="playBtn" class="play" aria-label="Play">▶</button>
+    <button id="fillBtn" class="key">FILL</button>
+    <button id="patBtn" class="key wide" aria-label="Pattern">A01</button>
+    <div class="pages" id="pages"></div>
+    <button id="lenBtn" class="key" aria-label="Pattern length">16</button>
+  </section>
+
+  <section class="tracks" id="tracks"></section>
+
+  <section class="grid" id="grid"></section>
+
+  <section class="stepbar hidden" id="stepbar">
+    <span id="stepLabel" class="steplabel">STEP 1</span>
+    <button id="kindBtn" class="key">TRIG</button>
+    <select id="condSel" aria-label="Trig condition"></select>
+    <button id="clrLocks" class="key">CLR</button>
+    <button id="stepDone" class="key accent">DONE</button>
+  </section>
+
+  <section class="params">
+    <nav class="tabs" id="tabs"></nav>
+    <div id="srcExtra" class="srcextra"></div>
+    <div id="sliders" class="sliders"></div>
+  </section>
+
+  <p class="hint" id="hint">Tap a step to add a trig · hold a step to p‑lock it · hold a track to mute</p>
+</div>
+
+<div id="sheet" class="sheet hidden" role="dialog" aria-modal="true">
+  <div class="sheet-card">
+    <div class="sheet-head"><h2 id="sheetTitle"></h2><button class="icon" id="sheetClose" aria-label="Close">✕</button></div>
+    <div id="sheetBody"></div>
+  </div>
+</div>
+<div id="toast" class="toast hidden"></div>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

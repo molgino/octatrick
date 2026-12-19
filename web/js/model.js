@@ -1,37 +1,171 @@
-// Project data model. All parameter values use Octatrack units (0..127) so they
-// map 1:1 onto the exported Part / p-lock data.
+// Project data model, laid out like the Octatrack:
+// Project → 16 Banks (A–P) → 4 Parts + 16 Patterns. A Part holds the 8 track setups and
+// 16 Scenes; a Pattern holds trigs and is assigned to one Part.
+//
+// Every track parameter has an index 0..29 in the Octatrack's own order (this is also how
+// LFO targets, parameter locks and scene locks are stored in the bank files):
+//   0-5  machine (SRC)   6-11 LFO (SPD1-3, DEP1-3)   12-17 AMP   18-23 FX1   24-29 FX2
 
 export const TRACKS = 8;
 export const PATTERNS = 16;
+export const PARTS = 4;
+export const BANKS = 16;
+export const SCENES = 16;
 export const MAX_STEPS = 64;
 export const MAX_SLOTS = 128;
+export const BANK_LETTERS = 'ABCDEFGHIJKLMNOP';
 
-// Track parameters (Flex machine SRC page, AMP page, FX1 = multimode filter).
-export const PARAMS = [
-  { id: 'ptch', page: 'SRC', label: 'PTCH', def: 64, fmt: v => signed(v - 64) },
-  { id: 'strt', page: 'SRC', label: 'STRT', def: 0, fmt: (v, tr, slices) => (tr && tr.sliceMode && slices) ? `SL ${Math.min(v, Math.max(slices - 1, 0)) + 1}` : String(v) },
-  { id: 'atk', page: 'AMP', label: 'ATK', def: 0 },
-  { id: 'hold', page: 'AMP', label: 'HOLD', def: 127, fmt: v => v === 127 ? 'NOTE' : String(v) },
-  { id: 'rel', page: 'AMP', label: 'REL', def: 127, fmt: v => v === 127 ? 'INF' : String(v) },
-  { id: 'vol', page: 'AMP', label: 'VOL', def: 64, fmt: v => signed(v - 64) },
-  { id: 'bal', page: 'AMP', label: 'BAL', def: 64, fmt: v => v === 64 ? 'C' : v < 64 ? `L${64 - v}` : `R${v - 64}` },
-  { id: 'hp', page: 'FX1', label: 'BASE', def: 0 },
-  { id: 'lp', page: 'FX1', label: 'WIDTH', def: 127 },
-  { id: 'reso', page: 'FX1', label: 'Q', def: 0 },
-  { id: 'level', page: 'MIX', label: 'LEVEL', def: 108, lockable: false },
+const signed = n => (n > 0 ? `+${n}` : String(n));
+const raw = v => String(v);
+const bip = v => signed(v - 64);
+
+// ---------- machines ----------
+export const MACHINES = {
+  flex: { id: 1, label: 'FLEX', params: [
+    { l: 'PTCH', d: 64, f: bip }, { l: 'STRT', d: 0 }, { l: 'LEN', d: 0 },
+    { l: 'RATE', d: 127, f: v => signed(Math.round((v - 64) * 100 / 63)) + '%' }, { l: 'RTRG', d: 0 }, { l: 'RTIM', d: 79 },
+  ] },
+  static: { id: 0, label: 'STATIC', params: null }, // same parameters as flex
+  thru: { id: 2, label: 'THRU', params: [
+    { l: 'IN AB', d: 0, f: v => (v ? 'ON' : 'IN') }, { l: 'VOL AB', d: 64, f: bip }, null,
+    { l: 'IN CD', d: 0 }, { l: 'VOL CD', d: 64, f: bip }, null,
+  ] },
+  neighbor: { id: 3, label: 'NEIGHBOR', params: [null, null, null, null, null, null] },
+  pickup: { id: 4, label: 'PICKUP', params: [
+    { l: 'PTCH', d: 64, f: bip }, { l: 'DIR', d: 2 }, { l: 'LEN', d: 1 }, null, { l: 'GAIN', d: 64, f: bip }, { l: 'OP', d: 1 },
+  ] },
+};
+MACHINES.static.params = MACHINES.flex.params;
+export const MACHINE_KEYS = ['flex', 'static', 'thru', 'neighbor', 'pickup'];
+export const machineDefaults = key => MACHINES[key].params.map((p, i) => (p ? p.d : key === 'pickup' && i === 3 ? 127 : 0));
+
+// ---------- effects (ids and default values as stored by the Octatrack) ----------
+const P = (l, d, f) => ({ l, d, f });
+export const FX = {
+  0: { name: 'OFF', params: [null, null, null, null, null, null], setup: [0, 0, 0, 0, 0, 0] },
+  4: { name: 'FILTER', params: [P('BASE', 0), P('WDTH', 127), P('Q', 0), P('DEPTH', 64, bip), P('ATK', 0), P('DEC', 64)], setup: [0, 0, 1, 0, 3, 0] },
+  12: { name: 'EQ', params: [P('FREQ', 64), P('GAIN', 64, bip), P('Q', 0), P('FREQ', 64), P('GAIN', 64, bip), P('Q', 0)], setup: [1, 0, 0, 1, 0, 0] },
+  13: { name: 'DJ EQ', params: [P('LS F', 64, bip), P('HS F', 64, bip), P('LOWG', 64, bip), P('MIDG', 64, bip), P('HI G', 64, bip), null], setup: [0, 0, 0, 0, 0, 0] },
+  16: { name: 'PHASER', params: [P('CNTR', 64), P('DEP', 64), P('SPD', 32), P('FB', 64), P('WID', 90), P('MIX', 64)], setup: [0, 2, 0, 0, 0, 0] },
+  17: { name: 'FLANGER', params: [P('DEL', 64), P('DEP', 32), P('SPD', 32), P('FB', 64, bip), P('WID', 64), P('MIX', 64)], setup: [0, 0, 0, 0, 0, 0] },
+  18: { name: 'CHORUS', params: [P('DEL', 64), P('DEP', 64), P('SPD', 32), P('FB', 32), P('WID', 127), P('MIX', 64)], setup: [2, 0, 0, 127, 0, 0] },
+  5: { name: 'SPATIALIZER', params: [P('INP', 127), P('DPTH', 64), P('WDTH', 127), P('HP', 0), P('LP', 127), P('SEND', 64)], setup: [0, 3, 127, 0, 64, 64] },
+  19: { name: 'COMB FILTER', params: [P('PTCH', 64, bip), P('TUNE', 64, bip), P('LP', 127), P('HP', 0), P('FB', 64), P('MIX', 64)], setup: [0, 0, 0, 0, 0, 0] },
+  24: { name: 'COMPRESSOR', params: [P('ATK', 4), P('REL', 44), P('THRS', 64), P('RAT', 64), P('GAIN', 10), P('MIX', 127)], setup: [0, 1, 127, 0, 0, 0] },
+  28: { name: 'LO-FI', params: [P('DIST', 0), P('AMF', 0), P('SRR', 0), P('BRR', 0), P('AMD', 0), null], setup: [0, 0, 0, 0, 0, 0] },
+  8: { name: 'DELAY', fx2: true, params: [P('TIME', 47), P('FB', 0), P('VOL', 127), P('BASE', 0), P('WDTH', 127), P('SEND', 0)], setup: [0, 1, 127, 1, 0, 0] },
+  20: { name: 'PLATE REVERB', fx2: true, params: [P('TIME', 64), P('DAMP', 64), P('GATE', 0), P('HP', 0), P('LP', 127), P('MIX', 0)], setup: [0, 64, 0, 0, 0, 0] },
+  21: { name: 'SPRING REVERB', fx2: true, params: [P('TIME', 64), null, null, P('HP', 0), P('LP', 127), P('MIX', 0)], setup: [0, 64, 0, 0, 0, 0] },
+  22: { name: 'DARK REVERB', fx2: true, params: [P('TIME', 24), P('SHVG', 0), P('SHVF', 127), P('HP', 0), P('LP', 127), P('MIX', 0)], setup: [0, 64, 0, 0, 0, 0] },
+};
+export const FX1_TYPES = [0, 4, 12, 13, 16, 17, 18, 5, 19, 24, 28];
+export const FX2_TYPES = [...FX1_TYPES, 8, 20, 21, 22];
+export const fxDefaults = id => FX[id].params.map(p => (p ? p.d : 0));
+
+// ---------- LFOs ----------
+export const LFO_WAVES = ['TRI', 'SINE', 'SQR', 'SAW', 'EXP', 'RAMP', 'RAND'];
+export const LFO_MULTS = ['1', '2', '4', '8', '16', '32', '64', '128', '256', '512', '1K', '2K'];
+export const LFO_TRIGS = ['FREE', 'TRIG', 'HOLD', 'ONE', 'ONE2', 'HALF', 'HALF2'];
+const AMP_PARAMS = [P('ATK', 0), P('HOLD', 127, v => (v === 127 ? 'NOTE' : raw(v))), P('REL', 127, v => (v === 127 ? 'INF' : raw(v))), P('VOL', 64, bip), P('BAL', 64, v => (v === 64 ? 'C' : v < 64 ? `L${64 - v}` : `R${v - 64}`)), null];
+const LFO_PARAMS = [P('SPD1', 32), P('SPD2', 32), P('SPD3', 32), P('DEP1', 0), P('DEP2', 0), P('DEP3', 0)];
+
+// ---------- tracks ----------
+export function newTrack(sample) {
+  return {
+    machine: 'flex',
+    sample,             // sample pool index (= Flex/Static slot number - 1), -1 = none
+    sliceMode: false,
+    lenMode: 0,         // SRC setup LEN: 0 OFF, 1 TIME
+    mp: Object.fromEntries(MACHINE_KEYS.map(k => [k, machineDefaults(k)])),
+    v: [...LFO_PARAMS.map(p => p.d), ...AMP_PARAMS.map(p => (p ? p.d : 127)), ...fxDefaults(4), ...fxDefaults(8)],
+    fx1: 4,
+    fx2: 8,
+    fx1Setup: [...FX[4].setup],
+    fx2Setup: [...FX[8].setup],
+    lfo: [0, 1, 2].map(() => ({ pmtr: 0, wave: 0, mult: 0, trig: 0 })),
+    level: 108,
+    mute: false,
+  };
+}
+
+export const getParam = (tr, i) => (i < 6 ? tr.mp[tr.machine][i] : tr.v[i - 6]);
+export function setParam(tr, i, val) {
+  if (i < 6) tr.mp[tr.machine][i] = val; else tr.v[i - 6] = val;
+}
+
+export function setFxType(tr, slot, id) {
+  tr[`fx${slot}`] = id;
+  tr[`fx${slot}Setup`] = [...FX[id].setup];
+  const base = slot === 1 ? 12 : 18;
+  fxDefaults(id).forEach((d, k) => { tr.v[base + k] = d; });
+}
+
+// Parameter descriptor for index i on a track: {l, d, f} or null (unused)
+export function paramInfo(tr, i) {
+  if (i < 6) return MACHINES[tr.machine].params[i];
+  if (i < 12) return LFO_PARAMS[i - 6];
+  if (i < 18) return AMP_PARAMS[i - 12];
+  if (i < 24) return FX[tr.fx1].params[i - 18];
+  return FX[tr.fx2].params[i - 24];
+}
+
+// Long name used for LFO destinations
+export function paramName(tr, i) {
+  const p = paramInfo(tr, i);
+  const page = i < 6 ? 'SRC' : i < 12 ? 'LFO' : i < 18 ? 'AMP' : i < 24 ? 'FX1' : 'FX2';
+  return `${page}·${p ? p.l : '—'}`;
+}
+
+export const PAGES = { SRC: 0, LFO: 6, AMP: 12, FX1: 18, FX2: 24 };
+
+export function newPart() {
+  return {
+    tracks: Array.from({ length: TRACKS }, (_, i) => newTrack(i)),
+    scenes: Array.from({ length: SCENES }, () => ({ tracks: Array.from({ length: TRACKS }, () => ({})), xlv: {} })),
+    sceneA: 0,
+    sceneB: 8,
+  };
+}
+
+export function newPattern() {
+  return {
+    length: 16,
+    part: 0,
+    scaleMode: 0,  // 0 NORMAL, 1 PER TRACK
+    scale: 2,      // index into SCALES (1x)
+    swing: 0,      // 0..30 → 50..80 %
+    tracks: Array.from({ length: TRACKS }, () => ({ steps: {}, len: 16, scale: 2 })),
+  };
+}
+export const SCALES = [
+  { l: '2x', f: 2 }, { l: '3/2x', f: 1.5 }, { l: '1x', f: 1 }, { l: '3/4x', f: 0.75 },
+  { l: '1/2x', f: 0.5 }, { l: '1/4x', f: 0.25 }, { l: '1/8x', f: 0.125 },
 ];
-export const LOCKABLE = PARAMS.filter(p => p.lockable !== false).map(p => p.id);
 
-function signed(n) { return n > 0 ? `+${n}` : String(n); }
+export function newBank() {
+  return { parts: Array.from({ length: PARTS }, newPart), patterns: Array.from({ length: PATTERNS }, newPattern) };
+}
 
-// Trig conditions with the ids the Octatrack stores in its bank files.
+// A step: {kind:'trig'|'lock', cond, locks:{[paramIndex]:v, slot?:n}, micro:-23..23, count:1..8, slide:bool}
+export const newStep = (kind = 'trig') => ({ kind, cond: 0, locks: {}, micro: 0, count: 1, slide: false });
+
+export function newProject(samples) {
+  const banks = Array.from({ length: BANKS }, () => null);
+  banks[0] = newBank();
+  return { version: 2, name: 'NEW PROJECT', bpm: 120, samples, banks };
+}
+
+export function ensureBank(p, b) {
+  if (!p.banks[b]) p.banks[b] = newBank();
+  return p.banks[b];
+}
+
+// ---------- trig conditions (ids as stored by the Octatrack) ----------
 const PCTS = [1, 2, 4, 6, 9, 13, 19, 25, 33, 41, 50, 59, 67, 75, 81, 87, 91, 94, 96, 98, 99];
 export const CONDITIONS = (() => {
   const list = [
-    { id: 0, label: '—' },
-    { id: 1, label: 'FILL' }, { id: 2, label: '!FILL' },
-    { id: 3, label: 'PRE' }, { id: 4, label: '!PRE' },
-    { id: 5, label: 'NEI' }, { id: 6, label: '!NEI' },
+    { id: 0, label: '—' }, { id: 1, label: 'FILL' }, { id: 2, label: '!FILL' },
+    { id: 3, label: 'PRE' }, { id: 4, label: '!PRE' }, { id: 5, label: 'NEI' }, { id: 6, label: '!NEI' },
     { id: 7, label: '1ST' }, { id: 8, label: '!1ST' },
   ];
   PCTS.forEach((p, i) => list.push({ id: 9 + i, label: `${p}%`, pct: p }));
@@ -41,50 +175,67 @@ export const CONDITIONS = (() => {
 })();
 export const COND_BY_ID = Object.fromEntries(CONDITIONS.map(c => [c.id, c]));
 
-export function newTrack(sample) {
-  const t = { sample, sliceMode: false, mute: false };
-  for (const p of PARAMS) t[p.id] = p.def;
-  return t;
-}
-
-export function newPattern() {
-  return { length: 16, tracks: Array.from({ length: TRACKS }, () => ({ steps: {} })) };
-}
-
-export function newProject(samples) {
-  const p = {
-    version: 1,
-    name: 'NEW PROJECT',
-    bpm: 120,
-    samples, // [{id, name, frames, channels, slices:[[s,e]]}]
-    tracks: Array.from({ length: TRACKS }, (_, i) => newTrack(i < samples.length ? i : -1)),
-    patterns: Array.from({ length: PATTERNS }, newPattern),
-  };
-  return p;
-}
-
-// A little starter groove on pattern A01.
+// ---------- demo ----------
 export function demoGroove(p) {
-  const s = p.patterns[0].tracks;
-  const set = (t, i, extra = {}) => { s[t].steps[i] = { kind: 'trig', cond: 0, locks: {}, ...extra }; };
+  const bank = p.banks[0];
+  const s = bank.patterns[0].tracks;
+  const set = (t, i, extra = {}) => { s[t].steps[i] = { ...newStep(), ...extra }; };
   [0, 4, 8, 12].forEach(i => set(0, i));
-  set(0, 14, { cond: 19 }); // 50 %
+  set(0, 14, { cond: 19 });
   [4, 12].forEach(i => set(1, i));
+  set(1, 15, { cond: 1 }); // FILL
   [2, 6, 10, 14].forEach(i => set(2, i));
-  set(2, 15, { cond: 16 });
+  set(2, 15, { cond: 16, micro: 6 });
   set(3, 10);
-  [0, 3, 6, 10, 13].forEach((i, n) => set(5, i, n === 3 ? { locks: { ptch: 76 } } : {}));
-  set(6, 0, { locks: { lp: 70 } });
-  set(6, 7, { cond: 31, locks: { ptch: 67 } }); // 2:2
-  // perc chain on track 8 in slice mode: slice locks per step
-  p.tracks[7].sliceMode = true;
-  [1, 5, 9, 11].forEach((i, n) => set(7, i, { locks: { strt: n % 4 } }));
-  p.tracks[2].vol = 52;
-  p.tracks[5].lp = 90;
+  [0, 3, 6, 10, 13].forEach((i, n) => set(5, i, n === 3 ? { locks: { 0: 76 } } : {}));
+  set(6, 0, { locks: { 19: 70 } });
+  set(6, 7, { cond: 31, locks: { 0: 67 } });
+  [1, 5, 9, 11].forEach((i, n) => set(7, i, { locks: { 1: n % 4 } }));
+  set(7, 13, { count: 3, locks: { 1: 2 } });
+  const tr = bank.parts[0].tracks;
+  tr[7].sliceMode = true;
+  tr[2].v[15 - 6] = 52;          // hats a bit quieter
+  tr[5].v[19 - 6] = 90;          // bass: filter width
+  tr[5].lfo[0] = { pmtr: 19, wave: 1, mult: 2, trig: 0 }; // LFO1 → FX1 WDTH
+  tr[5].v[9 - 6] = 30;           // DEP1
+  tr[6].v[24 - 6] = 47;
+  tr[6].v[25 - 6] = 50;          // stab: delay feedback
+  tr[6].v[29 - 6] = 40;          // delay send
+  // scene 9 (B side): close the filters and boost delay
+  const scB = bank.parts[0].scenes[8];
+  [0, 1, 2, 3, 5].forEach(t => { scB.tracks[t][19] = 45; });
+  scB.tracks[6][29] = 110;
   return p;
 }
 
-export function stepValue(track, step, id) {
-  if (step && step.locks && step.locks[id] !== undefined) return step.locks[id];
-  return track[id];
+// ---------- v1 → v2 migration ----------
+const V1_LOCK = { ptch: 0, strt: 1, vol: 15, bal: 16, hp: 18, lp: 19, reso: 20 };
+export function migrate(p) {
+  if (!p || p.version === 2) return p;
+  if (p.version !== 1) return null;
+  const bank = newBank();
+  bank.parts[0].tracks = p.tracks.map(o => {
+    const t = newTrack(o.sample);
+    t.sliceMode = !!o.sliceMode; t.mute = !!o.mute; t.level = o.level ?? 108;
+    for (const [k, i] of Object.entries(V1_LOCK)) if (o[k] !== undefined) setParam(t, i, o[k]);
+    setParam(t, 12, o.atk ?? 0); setParam(t, 13, o.hold ?? 127); setParam(t, 14, o.rel ?? 127);
+    return t;
+  });
+  bank.patterns = p.patterns.map(op => {
+    const np = newPattern();
+    np.length = op.length;
+    np.tracks.forEach((tr, t) => {
+      for (const [i, st] of Object.entries(op.tracks[t].steps)) {
+        const locks = {};
+        for (const [k, v] of Object.entries(st.locks || {})) {
+          if (k === 'slot') locks.slot = v; else if (V1_LOCK[k] !== undefined) locks[V1_LOCK[k]] = v;
+        }
+        tr.steps[i] = { ...newStep(st.kind), cond: st.cond || 0, locks };
+      }
+    });
+    return np;
+  });
+  const banks = Array.from({ length: BANKS }, () => null);
+  banks[0] = bank;
+  return { version: 2, name: p.name, bpm: p.bpm, samples: p.samples, banks };
 }

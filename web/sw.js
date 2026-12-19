@@ -1,8 +1,8 @@
 // Offline cache for the app shell. Bump VERSION when files change.
-const VERSION = 'octatrick-v1';
+const VERSION = 'octatrick-v2';
 const FILES = [
   './', 'index.html', 'style.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png',
-  'js/app.js', 'js/engine.js', 'js/model.js', 'js/kit.js', 'js/store.js', 'js/export.js', 'js/importer.js',
+  'js/app.js', 'js/engine.js', 'js/model.js', 'js/kit.js', 'js/store.js', 'js/export.js', 'js/importer.js', 'js/fx.js', 'js/lofi-worklet.js',
   'pkg/ot_bridge.js', 'pkg/ot_bridge_bg.wasm',
 ];
 self.addEventListener('install', e => e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));

@@ -1,8 +1,10 @@
 import { Engine } from './engine.js';
 import { factoryKit } from './kit.js';
 import {
-  CONDITIONS, COND_BY_ID, LOCKABLE, MAX_SLOTS, PARAMS, TRACKS,
-  demoGroove, newPattern, newProject, stepValue,
+  BANK_LETTERS, CONDITIONS, COND_BY_ID, FX, FX1_TYPES, FX2_TYPES, LFO_MULTS, LFO_TRIGS, LFO_WAVES,
+  MACHINES, MACHINE_KEYS, MAX_SLOTS, PAGES, PARTS, SCALES, SCENES, TRACKS,
+  demoGroove, ensureBank, getParam, migrate, newPattern, newProject, newStep, paramInfo, paramName,
+  setFxType, setParam,
 } from './model.js';
 import * as store from './store.js';
 import { decodeTo44k, gridSlices, startRecording, trimSilence } from './importer.js';
@@ -10,24 +12,31 @@ import { buildExport, otName } from './export.js';
 
 const $ = id => document.getElementById(id);
 const engine = new Engine();
-const audioCache = new Map(); // sampleId -> Float32Array[]
+const audioCache = new Map();
 
 const S = {
   project: null,
-  track: 0,
+  bank: 0,
   pattern: 0,
+  track: 0,
   page: 0,
   tab: 'SRC',
-  sel: null,        // selected step index (p-lock edit mode)
+  sel: null,        // selected step (p-lock edit)
+  scn: null,        // scene edit: 'A' | 'B' | null
   followPage: true,
   clipboard: null,
 };
 
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
-const pat = () => S.project.patterns[S.pattern];
-const trk = () => S.project.tracks[S.track];
+const bank = () => ensureBank(S.project, S.bank);
+const pat = () => bank().patterns[S.pattern];
+const part = () => bank().parts[pat().part];
+const trk = () => part().tracks[S.track];
 const patTrack = () => pat().tracks[S.track];
-const patName = i => `A${String(i + 1).padStart(2, '0')}`;
+const patName = (b, i) => `${BANK_LETTERS[b]}${String(i + 1).padStart(2, '0')}`;
+const trackLen = () => (pat().scaleMode ? patTrack().len : pat().length);
+const editScene = () => (S.scn ? part().scenes[S.scn === 'A' ? part().sceneA : part().sceneB] : null);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 // ---------- persistence ----------
 let saveTimer;
@@ -42,13 +51,12 @@ async function channelsFor(id) {
 }
 
 async function addSample(name, channels, slices) {
-  if (S.project.samples.length >= MAX_SLOTS) throw new Error('All 128 Flex slots are used');
+  if (S.project.samples.length >= MAX_SLOTS) throw new Error('All 128 sample slots are used');
   const id = uid();
   await store.saveAudio(id, channels);
   audioCache.set(id, channels);
   engine.setBuffer(id, channels);
-  const s = { id, name, frames: channels[0].length, channels: channels.length, slices: slices || [] };
-  S.project.samples.push(s);
+  S.project.samples.push({ id, name, frames: channels[0].length, channels: channels.length, slices: slices || [] });
   save();
   return S.project.samples.length - 1;
 }
@@ -59,29 +67,33 @@ async function freshProject(withDemo) {
   S.project = newProject([]);
   engine.project = S.project;
   for (const k of factoryKit()) await addSample(k.name, [k.data], k.slices);
-  S.project.tracks.forEach((t, i) => { t.sample = i; });
   if (withDemo) { demoGroove(S.project); S.project.name = 'OCTATRICK DEMO'; }
-  S.pattern = 0; S.track = 0; S.sel = null; S.page = 0;
-  engine.patternIndex = 0;
+  Object.assign(S, { bank: 0, pattern: 0, track: 0, sel: null, scn: null, page: 0 });
+  syncEngine();
   save();
+}
+
+function syncEngine() {
+  if (!engine.playing) { engine.bank = S.bank; engine.patternIndex = S.pattern; }
 }
 
 async function boot() {
   let p = null;
-  try { p = await store.loadProject(); } catch (e) { console.warn(e); }
-  if (p && p.version === 1) {
+  try { p = migrate(await store.loadProject()); } catch (e) { console.warn(e); }
+  engine.ensure();
+  if (p) {
     S.project = p;
     engine.project = p;
-    engine.ensure();
     for (const s of p.samples) {
       const ch = await channelsFor(s.id);
       if (ch) engine.setBuffer(s.id, ch);
     }
+    save();
   } else {
-    engine.ensure();
     await freshProject(true);
   }
-  engine.onPatternChange = i => { S.pattern = i; S.sel = null; renderAll(); };
+  syncEngine();
+  engine.onPatternChange = (b, i) => { S.bank = b; S.pattern = i; S.sel = null; renderAll(); };
   buildStatic();
   renderAll();
   requestAnimationFrame(frame);
@@ -90,50 +102,54 @@ async function boot() {
 // ---------- rendering ----------
 function buildStatic() {
   $('condSel').innerHTML = CONDITIONS.map(c => `<option value="${c.id}">${c.id === 0 ? 'NO COND' : c.label}</option>`).join('');
-  $('tabs').innerHTML = ['SRC', 'AMP', 'FX1', 'MIX'].map(t => `<button data-tab="${t}">${t}</button>`).join('');
+  $('countSel').innerHTML = [1, 2, 3, 4, 5, 6, 7, 8].map(n => `<option value="${n}">${n}×</option>`).join('');
+  $('tabs').innerHTML = ['SRC', 'AMP', 'LFO', 'FX1', 'FX2', 'MIX'].map(t => `<button data-tab="${t}">${t}</button>`).join('');
   $('pages').innerHTML = [0, 1, 2, 3].map(i => `<button data-page="${i}">${i + 1}</button>`).join('');
   $('tracks').innerHTML = Array.from({ length: TRACKS }, (_, i) => `<button data-track="${i}"><b>T${i + 1}</b><small></small></button>`).join('');
   $('grid').innerHTML = Array.from({ length: 16 }, (_, i) => `<button class="step" data-step="${i}"><span class="n"></span><span class="c"></span></button>`).join('');
+  const opts = Array.from({ length: SCENES }, (_, i) => `<option value="${i}">${i + 1}</option>`).join('');
+  $('sceneA').innerHTML = opts; $('sceneB').innerHTML = opts;
 }
 
 function renderAll() {
-  renderHeader();
-  renderTracks();
-  renderGrid();
-  renderStepbar();
-  renderParams();
+  renderHeader(); renderTracks(); renderGrid(); renderStepbar(); renderScenes(); renderParams();
 }
 
 function renderHeader() {
   $('nameBtn').textContent = S.project.name;
-  $('bpmVal').textContent = fmtBpm(S.project.bpm);
-  $('patBtn').textContent = patName(S.pattern) + (engine.nextPattern !== null ? '›' + patName(engine.nextPattern) : '');
-  $('lenBtn').textContent = pat().length;
+  $('bpmVal').textContent = String(Math.round(S.project.bpm * 10) / 10);
+  const np = engine.nextPattern;
+  $('patBtn').textContent = `${patName(S.bank, S.pattern)}·P${pat().part + 1}${np ? '›' + patName(np.bank, np.pattern) : ''}`;
+  $('lenBtn').textContent = pat().scaleMode ? `${patTrack().len}/${pat().length}` : pat().length;
   $('playBtn').classList.toggle('on', engine.playing);
   $('playBtn').textContent = engine.playing ? '■' : '▶';
-  const pages = Math.ceil(pat().length / 16);
-  [...$('pages').children].forEach((b, i) => {
-    b.classList.toggle('on', i === S.page);
-    b.classList.toggle('off', i >= pages);
-  });
+  const pages = Math.ceil(trackLen() / 16);
+  [...$('pages').children].forEach((b, i) => { b.classList.toggle('on', i === S.page); b.classList.toggle('off', i >= pages); });
   [...$('tabs').children].forEach(b => b.classList.toggle('on', b.dataset.tab === S.tab));
 }
 
-const fmtBpm = b => (Math.round(b * 10) / 10).toString();
+function trackLabel(t) {
+  if (t.mute) return 'MUTE';
+  if (t.machine === 'thru') return 'THRU';
+  if (t.machine === 'neighbor') return 'NEIGHB';
+  if (t.machine === 'pickup') return 'PICKUP';
+  const s = S.project.samples[t.sample];
+  return s ? s.name : '—';
+}
 
 function renderTracks() {
   [...$('tracks').children].forEach((b, i) => {
-    const t = S.project.tracks[i];
-    const s = S.project.samples[t.sample];
+    const t = part().tracks[i];
     b.classList.toggle('on', i === S.track);
     b.classList.toggle('muted', t.mute);
-    b.querySelector('small').textContent = t.mute ? 'MUTE' : (s ? s.name : '—');
+    b.classList.toggle('scnmode', !!S.scn);
+    b.querySelector('small').textContent = trackLabel(t);
   });
 }
 
 function renderGrid() {
   const steps = patTrack().steps;
-  const len = pat().length;
+  const len = trackLen();
   [...$('grid').children].forEach((b, k) => {
     const i = S.page * 16 + k;
     const st = steps[i];
@@ -145,20 +161,38 @@ function renderGrid() {
     if (i >= len) b.classList.add('beyond');
     if (S.sel === i) b.classList.add('sel');
     b.querySelector('.n').textContent = i + 1;
-    b.querySelector('.c').textContent = st && st.cond ? COND_BY_ID[st.cond].label : '';
+    const tags = [];
+    if (st && st.cond) tags.push(COND_BY_ID[st.cond].label);
+    if (st && st.count > 1) tags.push(`${st.count}×`);
+    if (st && st.slide) tags.push('SL');
+    if (st && st.micro) tags.push(st.micro > 0 ? '›' : '‹');
+    b.querySelector('.c').textContent = tags.join(' ');
   });
 }
 
 function renderStepbar() {
-  const bar = $('stepbar');
-  bar.classList.toggle('hidden', S.sel === null);
-  $('hint').classList.toggle('hidden', S.sel !== null);
+  $('stepbar').classList.toggle('hidden', S.sel === null);
+  $('hint').classList.toggle('hidden', S.sel !== null || !!S.scn);
   if (S.sel === null) return;
   const st = patTrack().steps[S.sel];
   $('stepLabel').textContent = `STEP ${S.sel + 1}`;
   $('kindBtn').textContent = st ? (st.kind === 'lock' ? 'LOCK TRIG' : 'TRIG') : 'EMPTY';
-  $('condSel').value = st ? String(st.cond || 0) : '0';
-  $('condSel').disabled = !st;
+  for (const id of ['condSel', 'microIn', 'countSel', 'slideBtn', 'clrLocks']) $(id).disabled = !st;
+  $('condSel').value = String(st ? st.cond || 0 : 0);
+  $('microIn').value = st ? st.micro || 0 : 0;
+  $('microVal').textContent = microLabel(st ? st.micro || 0 : 0);
+  $('countSel').value = String(st ? st.count || 1 : 1);
+  $('slideBtn').classList.toggle('on', !!(st && st.slide));
+}
+const microLabel = n => (n === 0 ? '0' : `${n > 0 ? '+' : '−'}${Math.abs(n)}/384`);
+
+function renderScenes() {
+  $('sceneA').value = String(part().sceneA);
+  $('sceneB').value = String(part().sceneB);
+  $('xfade').value = Math.round(engine.xfade * 127);
+  const b = $('sceneEdit');
+  b.textContent = S.scn ? `EDIT ${S.scn}` : 'SCN';
+  b.classList.toggle('scn', !!S.scn);
 }
 
 function sliceCount(t) {
@@ -166,47 +200,94 @@ function sliceCount(t) {
   return s && s.slices ? s.slices.length : 0;
 }
 
-function renderParams() {
+const sel = (id, options, value, attrs = '') =>
+  `<select id="${id}" ${attrs}>${options.map(([v, l]) => `<option value="${v}" ${String(v) === String(value) ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+
+function renderPageExtra() {
   const t = trk();
   const st = S.sel !== null ? patTrack().steps[S.sel] : null;
-  const extra = $('srcExtra');
+  const box = $('pageExtra');
   if (S.tab === 'SRC') {
-    const s = S.project.samples[t.sample];
-    const lockSlot = st && st.locks && st.locks.slot !== undefined ? S.project.samples[st.locks.slot] : null;
-    extra.innerHTML = `
-      <button id="pickSample">${S.sel !== null
-        ? `SAMPLE LOCK: ${lockSlot ? `${st.locks.slot + 1}: ${esc(lockSlot.name)}` : 'none'}`
-        : s ? `${t.sample + 1}: ${esc(s.name)}` : 'Choose sample…'}</button>
-      <button id="sliceBtn" class="toggle key ${t.sliceMode ? 'on' : ''}" ${S.sel !== null ? 'disabled' : ''}>SLICE</button>`;
-  } else extra.innerHTML = '';
-
-  const list = PARAMS.filter(p => p.page === S.tab);
-  $('sliders').innerHTML = list.map(p => {
-    const editing = S.sel !== null && p.lockable !== false;
-    const locked = st && st.locks && st.locks[p.id] !== undefined;
-    const v = editing ? stepValue(t, st, p.id) : t[p.id];
-    const max = p.id === 'strt' && t.sliceMode && sliceCount(t) ? sliceCount(t) - 1 : 127;
-    const disp = p.fmt ? p.fmt(v, t, sliceCount(t)) : String(v);
-    return `<label class="prm ${locked ? 'locked' : ''} ${editing ? 'editing' : ''}">
-      <span class="lbl">${p.label}<span><b>${disp}</b>${locked ? `<span class="x" data-unlock="${p.id}">✕</span>` : ''}</span></span>
-      <input type="range" min="0" max="${max}" value="${Math.min(v, max)}" data-param="${p.id}">
-    </label>`;
-  }).join('') + (S.tab === 'MIX' ? `<div class="note">LEVEL is the track's main volume in Part 1. Hold a track button to mute it.</div>` : '');
+    const sampleMachine = t.machine === 'flex' || t.machine === 'static';
+    let sampleBtn = '';
+    if (sampleMachine) {
+      const s = S.project.samples[t.sample];
+      const lock = st && st.locks.slot !== undefined ? S.project.samples[st.locks.slot] : null;
+      sampleBtn = `<button id="pickSample">${S.sel !== null
+        ? `SAMPLE LOCK: ${lock ? `${st.locks.slot + 1}: ${esc(lock.name)}` : 'none'}`
+        : s ? `${t.sample + 1}: ${esc(s.name)}` : 'Choose sample…'}</button>`;
+    }
+    box.innerHTML = `<div class="r">${sel('machineSel', MACHINE_KEYS.map(k => [k, MACHINES[k].label]), t.machine, S.sel !== null || S.scn ? 'disabled' : '')}
+        ${sampleMachine ? `<button id="sliceBtn" class="toggle key ${t.sliceMode ? 'on' : ''}">SLICE</button>
+        ${sel('lenModeSel', [[0, 'LEN OFF'], [1, 'LEN TIME']], t.lenMode || 0)}` : ''}</div>
+      ${sampleBtn ? `<div class="r">${sampleBtn}</div>` : ''}
+      ${t.machine === 'thru' ? '<p class="note">THRU plays the phone\'s microphone/input through this track\'s AMP and FX when a trig fires.</p>' : ''}
+      ${t.machine === 'neighbor' ? '<p class="note">NEIGHBOR processes the previous track\'s output with this track\'s AMP and FX.</p>' : ''}
+      ${t.machine === 'pickup' ? '<p class="note">PICKUP (looper) is exported to the Octatrack but not playable in Octatrick yet.</p>' : ''}`;
+  } else if (S.tab === 'LFO') {
+    const dests = Array.from({ length: 30 }, (_, i) => [i, paramName(t, i)]);
+    box.innerHTML = [0, 1, 2].map(k => `<div class="r lfo"><span>LFO${k + 1}</span>
+      ${sel(`lfoP${k}`, dests, t.lfo[k].pmtr, `class="dst" data-lfo="${k}" data-f="pmtr"`)}
+      ${sel(`lfoW${k}`, LFO_WAVES.map((w, i) => [i, w]), t.lfo[k].wave, `data-lfo="${k}" data-f="wave"`)}
+      ${sel(`lfoM${k}`, LFO_MULTS.map((m, i) => [i, '×' + m]), t.lfo[k].mult, `class="mlt" data-lfo="${k}" data-f="mult"`)}
+      ${sel(`lfoT${k}`, LFO_TRIGS.map((m, i) => [i, m]), t.lfo[k].trig, `data-lfo="${k}" data-f="trig"`)}</div>`).join('');
+  } else if (S.tab === 'FX1' || S.tab === 'FX2') {
+    const slot = S.tab === 'FX1' ? 1 : 2;
+    const types = slot === 1 ? FX1_TYPES : FX2_TYPES;
+    box.innerHTML = `<div class="r">${sel('fxSel', types.map(id => [id, FX[id].name]), t[`fx${slot}`], S.sel !== null || S.scn ? 'disabled' : '')}</div>`;
+  } else if (S.tab === 'MIX') {
+    box.innerHTML = `<div class="r"><button id="muteBtn" class="toggle key ${t.mute ? 'on' : ''}">${t.mute ? 'MUTED' : 'MUTE'}</button>
+      <button id="patSettings">Pattern: length, scale, swing…</button></div>`;
+  } else box.innerHTML = '';
 }
 
-const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+function renderParams() {
+  renderPageExtra();
+  const t = trk();
+  const st = S.sel !== null ? patTrack().steps[S.sel] : null;
+  const sc = editScene();
+  let html = '';
+  if (S.tab === 'MIX') {
+    const xlv = sc ? sc.xlv[S.track] : undefined;
+    const v = sc ? (xlv ?? t.level) : t.level;
+    html = sliderHtml('level', 'LEVEL', v, 127, String(v), { scene: !!sc, sceneSet: xlv !== undefined, dim: S.sel !== null });
+  } else {
+    const base = PAGES[S.tab];
+    for (let i = base; i < base + 6; i++) {
+      const info = paramInfo(t, i);
+      if (!info) continue;
+      let v = getParam(t, i), locked = false, sceneSet = false;
+      if (st && st.locks[i] !== undefined) { v = st.locks[i]; locked = true; }
+      if (sc && sc.tracks[S.track][i] !== undefined) { v = sc.tracks[S.track][i]; sceneSet = true; }
+      const max = i === 1 && t.sliceMode && sliceCount(t) && (t.machine === 'flex' || t.machine === 'static') ? sliceCount(t) - 1 : 127;
+      const disp = i === 1 && max < 127 ? `SL ${Math.min(v, max) + 1}` : info.f ? info.f(v) : String(v);
+      html += sliderHtml(i, info.l, Math.min(v, max), max, disp, { locked, editing: S.sel !== null, scene: !!sc, sceneSet });
+    }
+  }
+  $('sliders').innerHTML = html;
+}
+
+function sliderHtml(id, label, v, max, disp, o) {
+  const cls = [o.locked && 'locked', o.editing && 'editing', o.scene && 'scene', o.sceneSet && 'sceneset', o.dim && 'dim'].filter(Boolean).join(' ');
+  const x = o.locked || o.sceneSet ? `<span class="x" data-unlock="${id}">✕</span>` : '';
+  return `<label class="prm ${cls}"><span class="lbl">${label}<span><b>${esc(disp)}</b>${x}</span></span>
+    <input type="range" min="0" max="${max}" value="${v}" data-param="${id}"></label>`;
+}
 
 // playhead
-let lastPlay = -1;
+let lastKey = '';
 function frame() {
-  const cur = engine.currentStep();
-  if (cur !== lastPlay) {
-    lastPlay = cur;
-    if (engine.playing && S.followPage && S.sel === null && cur >= 0) {
+  const steps = engine.currentSteps();
+  const playingHere = engine.playing && engine.bank === S.bank && engine.patternIndex === S.pattern;
+  const cur = playingHere ? steps[S.track] : -1;
+  const key = `${cur}:${S.page}`;
+  if (key !== lastKey) {
+    lastKey = key;
+    if (playingHere && S.followPage && S.sel === null && cur >= 0) {
       const pg = Math.floor(cur / 16);
       if (pg !== S.page) { S.page = pg; renderHeader(); renderGrid(); }
     }
-    [...$('grid').children].forEach((b, k) => b.classList.toggle('play', S.page * 16 + k === cur && engine.patternIndex === S.pattern));
+    [...$('grid').children].forEach((b, k) => b.classList.toggle('play', S.page * 16 + k === cur));
     [...$('pages').children].forEach((b, i) => b.classList.toggle('playing', cur >= 0 && Math.floor(cur / 16) === i));
   }
   requestAnimationFrame(frame);
@@ -224,23 +305,22 @@ function longPress(el, selector, onTap, onHold, ms = 380) {
   el.addEventListener('pointermove', e => {
     if (timer && (Math.abs(e.clientX - sx) > 12 || Math.abs(e.clientY - sy) > 12)) { clearTimeout(timer); timer = null; target = null; }
   });
-  const end = () => {
+  el.addEventListener('pointerup', () => {
     if (!target) return;
     clearTimeout(timer);
     if (!held) onTap(target);
     target = null;
-  };
-  el.addEventListener('pointerup', end);
+  });
   el.addEventListener('pointercancel', () => { clearTimeout(timer); target = null; });
   el.addEventListener('contextmenu', e => e.preventDefault());
 }
 
 function bind() {
-  document.addEventListener('pointerdown', () => engine.ensure(), { once: false, passive: true });
+  document.addEventListener('pointerdown', () => engine.ensure(), { passive: true });
 
   $('playBtn').onclick = () => {
     if (engine.playing) engine.stop();
-    else { engine.patternIndex = S.pattern; engine.start(); }
+    else { engine.bank = S.bank; engine.patternIndex = S.pattern; engine.start(); }
     renderHeader();
   };
   const fillOn = v => { engine.fill = v; $('fillBtn').classList.toggle('on', v); };
@@ -266,62 +346,76 @@ function bind() {
     const b = e.target.closest('[data-page]');
     if (!b) return;
     const i = Number(b.dataset.page);
-    if (i >= Math.ceil(pat().length / 16)) return;
+    if (i >= Math.ceil(trackLen() / 16)) return;
     S.page = i; S.followPage = !engine.playing;
     renderHeader(); renderGrid();
   };
-
-  $('lenBtn').onclick = openLength;
+  $('lenBtn').onclick = openPatternSettings;
   $('patBtn').onclick = openPatterns;
   $('menuBtn').onclick = openMenu;
 
   longPress($('tracks'), '[data-track]', b => {
     S.track = Number(b.dataset.track);
-    if (!engine.playing) engine.preview(S.track);
-    if (S.sel !== null) S.sel = null;
+    if (!engine.playing && !S.scn) engine.preview(S.track);
+    S.sel = null;
+    if (S.page >= Math.ceil(trackLen() / 16)) S.page = 0;
     renderAll();
   }, b => {
-    const t = S.project.tracks[Number(b.dataset.track)];
+    const t = part().tracks[Number(b.dataset.track)];
     t.mute = !t.mute;
-    renderTracks(); save();
+    renderTracks(); renderParams(); save();
   });
 
   longPress($('grid'), '[data-step]', b => {
     const i = S.page * 16 + Number(b.dataset.step);
-    if (i >= pat().length) return;
+    if (i >= trackLen()) return;
     const steps = patTrack().steps;
     if (S.sel !== null) { S.sel = i; renderAll(); return; }
     if (steps[i]) delete steps[i];
-    else {
-      steps[i] = { kind: 'trig', cond: 0, locks: {} };
-      if (!engine.playing) engine.preview(S.track, steps[i]);
-    }
+    else { steps[i] = newStep(); if (!engine.playing) engine.preview(S.track, steps[i]); }
     renderGrid(); save();
   }, b => {
     const i = S.page * 16 + Number(b.dataset.step);
-    if (i >= pat().length) return;
-    S.sel = i;
+    if (i >= trackLen()) return;
+    S.sel = i; S.scn = null;
     const st = patTrack().steps[i];
     if (st && st.kind === 'trig' && !engine.playing) engine.preview(S.track, st);
     renderAll();
   });
 
+  // step (trig) page
+  const curStep = () => patTrack().steps[S.sel];
   $('stepDone').onclick = () => { S.sel = null; renderAll(); };
   $('kindBtn').onclick = () => {
     const steps = patTrack().steps;
     const st = steps[S.sel];
-    if (!st) steps[S.sel] = { kind: 'trig', cond: 0, locks: {} };
+    if (!st) steps[S.sel] = newStep();
     else if (st.kind === 'trig') st.kind = 'lock';
     else delete steps[S.sel];
     renderAll(); save();
   };
-  $('condSel').onchange = e => {
-    const st = patTrack().steps[S.sel];
-    if (st) { st.cond = Number(e.target.value); renderGrid(); save(); }
+  $('condSel').onchange = e => { const st = curStep(); if (st) { st.cond = Number(e.target.value); renderGrid(); save(); } };
+  $('countSel').onchange = e => { const st = curStep(); if (st) { st.count = Number(e.target.value); renderGrid(); save(); } };
+  $('microIn').oninput = e => {
+    const st = curStep();
+    if (!st) return;
+    st.micro = Number(e.target.value);
+    $('microVal').textContent = microLabel(st.micro);
+    save();
   };
-  $('clrLocks').onclick = () => {
-    const st = patTrack().steps[S.sel];
-    if (st) { st.locks = {}; renderAll(); save(); }
+  $('microIn').onchange = () => renderGrid();
+  $('slideBtn').onclick = () => { const st = curStep(); if (st) { st.slide = !st.slide; renderStepbar(); renderGrid(); save(); } };
+  $('clrLocks').onclick = () => { const st = curStep(); if (st) { st.locks = {}; renderAll(); save(); } };
+
+  // scenes + crossfader
+  $('sceneA').onchange = e => { part().sceneA = Number(e.target.value); save(); renderParams(); };
+  $('sceneB').onchange = e => { part().sceneB = Number(e.target.value); save(); renderParams(); };
+  $('xfade').oninput = e => { engine.xfade = Number(e.target.value) / 127; };
+  $('sceneEdit').onclick = () => {
+    S.scn = S.scn === null ? 'A' : S.scn === 'A' ? 'B' : null;
+    if (S.scn) S.sel = null;
+    if (S.scn) toast(`Editing scene ${S.scn === 'A' ? part().sceneA + 1 : part().sceneB + 1}: move sliders to lock values to the scene`);
+    renderAll();
   };
 
   $('tabs').onclick = e => {
@@ -329,45 +423,75 @@ function bind() {
     if (b) { S.tab = b.dataset.tab; renderHeader(); renderParams(); }
   };
 
+  // sliders
   $('sliders').addEventListener('input', e => {
     const id = e.target.dataset.param;
-    if (!id) return;
+    if (id === undefined) return;
     const v = Number(e.target.value);
-    if (S.sel !== null && LOCKABLE.includes(id)) {
+    const t = trk();
+    const sc = editScene();
+    if (id === 'level') {
+      if (S.sel !== null) return;
+      if (sc) sc.xlv[S.track] = v; else t.level = v;
+      e.target.parentElement.querySelector('b').textContent = String(v);
+      save();
+      return;
+    }
+    const i = Number(id);
+    if (sc) sc.tracks[S.track][i] = v;
+    else if (S.sel !== null) {
       const steps = patTrack().steps;
-      if (!steps[S.sel]) steps[S.sel] = { kind: 'lock', cond: 0, locks: {} };
-      steps[S.sel].locks[id] = v;
-    } else trk()[id] = v;
-    // update the label without rebuilding (keeps the slider drag alive)
-    const p = PARAMS.find(x => x.id === id);
-    const lbl = e.target.parentElement.querySelector('b');
-    lbl.textContent = p.fmt ? p.fmt(v, trk(), sliceCount(trk())) : String(v);
+      if (!steps[S.sel]) steps[S.sel] = newStep('lock');
+      steps[S.sel].locks[i] = v;
+    } else setParam(t, i, v);
+    const info = paramInfo(t, i);
+    const sliced = i === 1 && Number(e.target.max) < 127;
+    e.target.parentElement.querySelector('b').textContent = sliced ? `SL ${v + 1}` : info.f ? info.f(v) : String(v);
     if (S.sel !== null) e.target.parentElement.classList.add('locked');
+    if (sc) e.target.parentElement.classList.add('sceneset');
     save();
   });
   $('sliders').addEventListener('change', () => {
     renderGrid(); renderStepbar();
-    if (!engine.playing) engine.preview(S.track, S.sel !== null ? patTrack().steps[S.sel] : null);
+    if (!engine.playing && !S.scn && S.tab !== 'LFO') engine.preview(S.track, S.sel !== null ? patTrack().steps[S.sel] : null);
     renderParams();
   });
   $('sliders').addEventListener('click', e => {
     const id = e.target.dataset && e.target.dataset.unlock;
-    if (!id) return;
+    if (id === undefined) return;
     e.preventDefault();
-    const st = patTrack().steps[S.sel];
-    if (st) delete st.locks[id];
+    const sc = editScene();
+    if (sc) { if (id === 'level') delete sc.xlv[S.track]; else delete sc.tracks[S.track][id]; }
+    else { const st = patTrack().steps[S.sel]; if (st) delete st.locks[id]; }
     renderAll(); save();
   });
 
-  $('srcExtra').addEventListener('click', e => {
+  // page extras (machine, sample, slice, LFO setup, FX type, mute)
+  $('pageExtra').addEventListener('click', e => {
     if (e.target.closest('#pickSample')) openSamples(true);
     if (e.target.closest('#sliceBtn')) {
       const t = trk();
-      if (!t.sliceMode && !sliceCount(t)) { toast('This sample has no slices yet — set them in SAMPLES'); }
+      if (!t.sliceMode && !sliceCount(t)) toast('This sample has no slices yet — set them in SAMPLES');
       t.sliceMode = !t.sliceMode;
-      t.strt = 0;
+      setParam(t, 1, 0);
       renderParams(); save();
     }
+    if (e.target.closest('#muteBtn')) { trk().mute = !trk().mute; renderTracks(); renderParams(); save(); }
+    if (e.target.closest('#patSettings')) openPatternSettings();
+  });
+  $('pageExtra').addEventListener('change', async e => {
+    const t = trk();
+    const el = e.target;
+    if (el.id === 'machineSel') {
+      t.machine = el.value;
+      if (t.machine === 'thru') {
+        try { await engine.enableInput(); } catch (err) { toast('Microphone not available: ' + err.message); }
+      }
+      renderTracks();
+    } else if (el.id === 'lenModeSel') t.lenMode = Number(el.value);
+    else if (el.id === 'fxSel') setFxType(t, S.tab === 'FX1' ? 1 : 2, Number(el.value));
+    else if (el.dataset.lfo !== undefined) t.lfo[Number(el.dataset.lfo)][el.dataset.f] = Number(el.value);
+    save(); renderParams();
   });
 
   $('sheetClose').onclick = closeSheet;
@@ -392,49 +516,90 @@ function toast(msg, ms = 2600) {
   toastTimer = setTimeout(() => t.classList.add('hidden'), ms);
 }
 
-function patternEmpty(p) { return p.tracks.every(t => !Object.keys(t.steps).length); }
+const patternEmpty = p => p.tracks.every(t => !Object.keys(t.steps).length);
 
-function openPatterns() {
-  const body = openSheet('PATTERNS · BANK A', `
-    <div class="patgrid">${S.project.patterns.map((p, i) => `<button data-pat="${i}" class="${i === S.pattern ? 'on' : ''} ${engine.nextPattern === i ? 'cued' : ''} ${patternEmpty(p) ? 'empty' : ''}">${patName(i)}</button>`).join('')}</div>
-    <div class="row"><button id="pCopy">COPY ${patName(S.pattern)}</button><button id="pPaste" ${S.clipboard ? '' : 'disabled'}>PASTE</button><button id="pClear">CLEAR</button></div>
-    <p class="note">While playing, the next pattern starts when the current one ends (like the Octatrack).</p>`);
-  body.querySelector('.patgrid').onclick = e => {
-    const b = e.target.closest('[data-pat]');
-    if (!b) return;
-    const i = Number(b.dataset.pat);
-    if (engine.playing && i !== engine.patternIndex) engine.nextPattern = i;
-    else { S.pattern = i; engine.patternIndex = i; }
-    if (!engine.playing) S.pattern = i;
-    S.sel = null; S.page = 0;
-    closeSheet(); renderAll();
+function openPatterns(viewBank = S.bank) {
+  const b = S.project.banks[viewBank];
+  const np = engine.nextPattern;
+  const body = openSheet('BANKS · PATTERNS · PARTS', `
+    <div class="patgrid banks">${[...BANK_LETTERS].map((l, i) => `<button data-bank="${i}" class="${i === viewBank ? 'on' : ''} ${S.project.banks[i] ? '' : 'empty'}">${l}</button>`).join('')}</div>
+    <div class="patgrid">${Array.from({ length: 16 }, (_, i) => {
+      const p = b ? b.patterns[i] : null;
+      const on = viewBank === S.bank && i === S.pattern;
+      const cued = np && np.bank === viewBank && np.pattern === i;
+      return `<button data-pat="${i}" class="${on ? 'on' : ''} ${cued ? 'cued' : ''} ${!p || patternEmpty(p) ? 'empty' : ''}">${patName(viewBank, i)}</button>`;
+    }).join('')}</div>
+    <p class="note">PART for ${patName(S.bank, S.pattern)} (track sounds, FX and scenes are stored in the part):</p>
+    <div class="lenrow">${Array.from({ length: PARTS }, (_, i) => `<button data-part="${i}" class="${pat().part === i ? 'on' : ''}">PART ${i + 1}</button>`).join('')}</div>
+    <div class="row"><button id="pCopy">COPY ${patName(S.bank, S.pattern)}</button><button id="pPaste" ${S.clipboard ? '' : 'disabled'}>PASTE</button><button id="pClear">CLEAR</button></div>
+    <p class="note">While playing, the chosen pattern starts when the current one ends.</p>`);
+  body.querySelector('.banks').onclick = e => {
+    const x = e.target.closest('[data-bank]');
+    if (x) openPatterns(Number(x.dataset.bank));
   };
-  $('pCopy').onclick = () => { S.clipboard = JSON.stringify(pat()); toast(`${patName(S.pattern)} copied`); closeSheet(); };
-  $('pPaste').onclick = () => { S.project.patterns[S.pattern] = JSON.parse(S.clipboard); save(); closeSheet(); renderAll(); };
+  body.querySelectorAll('.patgrid')[1].onclick = e => {
+    const x = e.target.closest('[data-pat]');
+    if (!x) return;
+    ensureBank(S.project, viewBank);
+    const i = Number(x.dataset.pat);
+    if (engine.playing && !(viewBank === engine.bank && i === engine.patternIndex)) engine.nextPattern = { bank: viewBank, pattern: i };
+    else { S.bank = viewBank; S.pattern = i; syncEngine(); }
+    S.sel = null; S.page = 0;
+    save(); closeSheet(); renderAll();
+  };
+  body.querySelector('.lenrow').onclick = e => {
+    const x = e.target.closest('[data-part]');
+    if (!x) return;
+    pat().part = Number(x.dataset.part);
+    save(); openPatterns(viewBank); renderAll();
+  };
+  $('pCopy').onclick = () => { S.clipboard = JSON.stringify(pat()); toast(`${patName(S.bank, S.pattern)} copied`); closeSheet(); };
+  $('pPaste').onclick = () => { bank().patterns[S.pattern] = JSON.parse(S.clipboard); save(); closeSheet(); renderAll(); };
   $('pClear').onclick = () => {
-    if (confirm(`Clear pattern ${patName(S.pattern)}?`)) { S.project.patterns[S.pattern] = newPattern(); save(); closeSheet(); renderAll(); }
+    if (confirm(`Clear pattern ${patName(S.bank, S.pattern)}?`)) { bank().patterns[S.pattern] = newPattern(); save(); closeSheet(); renderAll(); }
   };
 }
 
-function openLength() {
-  const body = openSheet('PATTERN LENGTH', `
-    <div class="lenrow">${[8, 12, 16, 24, 32, 48, 64].map(n => `<button data-len="${n}" class="${pat().length === n ? 'on' : ''}">${n}</button>`).join('')}<button data-len="custom">…</button></div>
-    <p class="note">Steps beyond the length are kept but not played.</p>`);
-  body.querySelector('.lenrow').onclick = e => {
-    const b = e.target.closest('[data-len]');
-    if (!b) return;
-    let n = b.dataset.len === 'custom' ? parseInt(prompt('Length (2–64 steps)', pat().length), 10) : Number(b.dataset.len);
-    if (!(n >= 2 && n <= 64)) return;
-    pat().length = n;
-    if (S.page >= Math.ceil(n / 16)) S.page = 0;
-    save(); closeSheet(); renderAll();
+function openPatternSettings() {
+  const p = pat();
+  const lens = [8, 12, 16, 24, 32, 48, 64];
+  const body = openSheet(`PATTERN ${patName(S.bank, S.pattern)} SETUP`, `
+    <p class="note">MODE</p>
+    <div class="lenrow"><button data-mode="0" class="${p.scaleMode ? '' : 'on'}">NORMAL</button><button data-mode="1" class="${p.scaleMode ? 'on' : ''}">PER TRACK</button></div>
+    <p class="note">${p.scaleMode ? 'MASTER LENGTH' : 'LENGTH'}</p>
+    <div class="lenrow" id="mLen">${lens.map(n => `<button data-len="${n}" class="${p.length === n ? 'on' : ''}">${n}</button>`).join('')}<button data-len="custom">…</button></div>
+    <p class="note">${p.scaleMode ? 'MASTER SCALE' : 'SCALE'}</p>
+    <div class="lenrow" id="mScale">${SCALES.map((s, i) => `<button data-scale="${i}" class="${p.scale === i ? 'on' : ''}">${s.l}</button>`).join('')}</div>
+    ${p.scaleMode ? `<p class="note">TRACK ${S.track + 1} LENGTH</p>
+    <div class="lenrow" id="tLen">${lens.map(n => `<button data-len="${n}" class="${patTrack().len === n ? 'on' : ''}">${n}</button>`).join('')}<button data-len="custom">…</button></div>
+    <p class="note">TRACK ${S.track + 1} SCALE</p>
+    <div class="lenrow" id="tScale">${SCALES.map((s, i) => `<button data-scale="${i}" class="${patTrack().scale === i ? 'on' : ''}">${s.l}</button>`).join('')}</div>` : ''}
+    <p class="note">SWING <b id="swVal">${50 + p.swing}%</b> (applies to every 2nd step)</p>
+    <input type="range" id="swing" min="0" max="30" value="${p.swing}" style="width:100%;accent-color:var(--trig)">`);
+  const askLen = cur => { const n = parseInt(prompt('Length (2–64 steps)', cur), 10); return n >= 2 && n <= 64 ? n : null; };
+  const done = () => { if (S.page >= Math.ceil(trackLen() / 16)) S.page = 0; save(); renderAll(); openPatternSettings(); };
+  body.querySelector('.lenrow').onclick = e => { const x = e.target.closest('[data-mode]'); if (x) { p.scaleMode = Number(x.dataset.mode); done(); } };
+  $('mLen').onclick = e => {
+    const x = e.target.closest('[data-len]'); if (!x) return;
+    const n = x.dataset.len === 'custom' ? askLen(p.length) : Number(x.dataset.len);
+    if (n) { p.length = n; if (!p.scaleMode) p.tracks.forEach(t => { t.len = n; }); done(); }
   };
+  $('mScale').onclick = e => { const x = e.target.closest('[data-scale]'); if (x) { p.scale = Number(x.dataset.scale); done(); } };
+  if (p.scaleMode) {
+    $('tLen').onclick = e => {
+      const x = e.target.closest('[data-len]'); if (!x) return;
+      const n = x.dataset.len === 'custom' ? askLen(patTrack().len) : Number(x.dataset.len);
+      if (n) { patTrack().len = n; done(); }
+    };
+    $('tScale').onclick = e => { const x = e.target.closest('[data-scale]'); if (x) { patTrack().scale = Number(x.dataset.scale); done(); } };
+  }
+  $('swing').oninput = e => { p.swing = Number(e.target.value); $('swVal').textContent = `${50 + p.swing}%`; save(); };
 }
 
 function openMenu() {
   openSheet('OCTATRICK', `<div class="menu">
-    <button id="mExport">⇪ Export to Octatrack<small>Real project: banks, patterns, p-locks, samples + slices</small></button>
-    <button id="mSamples">◉ Samples<small>${S.project.samples.length} / 128 Flex slots · import, record, slice</small></button>
+    <button id="mExport">⇪ Export to Octatrack<small>Banks, parts, patterns, scenes, p-locks, samples + slices</small></button>
+    <button id="mSamples">◉ Samples<small>${S.project.samples.length} / 128 slots · import, record, slice</small></button>
     <button id="mNew">＋ New project<small>Start over with the factory kit</small></button>
     <button id="mDemo">♫ Load demo project</button>
     <button id="mHelp">? How it works</button>
@@ -454,13 +619,13 @@ function openMenu() {
 
 function openHelp() {
   openSheet('HOW IT WORKS', `<div class="note">
-    <p><b>Tracks T1–T8</b> are like the Octatrack's audio tracks with Flex machines. Tap to select (and hear) a track, hold to mute.</p>
-    <p><b>Steps:</b> tap to add/remove a trig. <b>Hold a step</b> to edit it: every slider now sets a <b>parameter lock</b> for that step (green). Change TRIG ⇄ LOCK TRIG (trigless) and set a <b>trig condition</b> (FILL, PRE, NEI, 1ST, %, A:B).</p>
-    <p><b>SRC</b> page: sample, pitch, start. Turn on <b>SLICE</b> for a sliced sample — then STRT picks the slice. A step can also lock a different sample (sample lock).</p>
-    <p><b>AMP</b>: envelope, volume, balance. <b>FX1</b>: multimode filter (BASE = high-pass, WIDTH = low-pass, Q). <b>MIX</b>: track level.</p>
-    <p><b>FILL</b>: hold while playing to activate FILL conditions.</p>
-    <p><b>Export</b> creates a ZIP with a real Octatrack project (Bank A, Part 1, Flex slots, markers, .ot files). Unzip it into a Set folder on the CF card and load the project.</p>
-    <p>Everything is saved on this device automatically. Add Octatrick to your home screen for a full-screen app.</p>
+    <p><b>Structure</b> like the Octatrack: 16 <b>banks</b> (A–P), each with 16 <b>patterns</b> and 4 <b>parts</b>. A pattern holds the trigs; the part it uses holds the track sounds, FX settings and scenes.</p>
+    <p><b>Tracks T1–T8</b>: tap to select, hold to mute. Machines: <b>FLEX</b> / <b>STATIC</b> (samples), <b>THRU</b> (microphone input), <b>NEIGHBOR</b> (processes the previous track).</p>
+    <p><b>Pages</b>: SRC (PTCH, STRT, LEN, RATE, RTRG, RTIM), AMP (ATK, HOLD, REL, VOL, BAL), LFO (3 LFOs with destination, wave, multiplier, trig mode), FX1/FX2 (filter, EQ, DJ EQ, phaser, flanger, chorus, spatializer, comb filter, compressor, lo-fi; FX2 also has delay and plate, spring and dark reverbs), MIX (level, mute).</p>
+    <p><b>Steps</b>: tap = trig. <b>Hold a step</b> to edit it: sliders now set <b>parameter locks</b> (green), plus trig type (TRIG / LOCK TRIG), <b>condition</b>, <b>µTIME</b> (micro timing), trig <b>count</b> and <b>SLIDE</b>.</p>
+    <p><b>Scenes</b>: pick scene A and B, then move the <b>crossfader</b>. Tap <b>SCN</b> to edit scene A (again for B): sliders then lock values into the scene (purple); MIX › LEVEL sets the scene volume (XLV).</p>
+    <p><b>FILL</b>: hold while playing. Pattern settings (length, per-track mode, scale, swing): tap the length button.</p>
+    <p><b>Export</b> writes a complete Octatrack project to a ZIP. Octatrick's sound engine is an approximation of the Octatrack, so effects sound similar, not identical.</p>
   </div>`);
 }
 
@@ -468,24 +633,22 @@ function openSamples(assign) {
   const t = trk();
   const st = S.sel !== null ? patTrack().steps[S.sel] : null;
   const lockMode = assign && S.sel !== null;
-  const cur = lockMode ? (st && st.locks && st.locks.slot !== undefined ? st.locks.slot : -1) : t.sample;
+  const cur = lockMode ? (st && st.locks.slot !== undefined ? st.locks.slot : -1) : t.sample;
   const sliceOpts = [0, 2, 4, 8, 16, 32, 64];
   const body = openSheet(lockMode ? `SAMPLE LOCK · STEP ${S.sel + 1}` : assign ? `SAMPLE FOR T${S.track + 1}` : 'SAMPLES', `
-    <div class="row">
-      <button id="sAdd">＋ Import audio</button>
-      <button id="sRec">● Record</button>
-    </div>
+    <div class="row"><button id="sAdd">＋ Import audio</button><button id="sRec">● Record</button></div>
     <input type="file" id="sFile" accept="audio/*,.wav,.aif,.aiff,.mp3,.m4a,.flac,.ogg" multiple hidden>
-    ${lockMode ? `<div class="row"><button id="sNoLock">No sample lock (use track sample)</button></div>` : ''}
+    ${lockMode ? '<div class="row"><button id="sNoLock">No sample lock (use track sample)</button></div>' : ''}
     <ul class="samples">${S.project.samples.map((s, i) => `
       <li class="${i === cur ? 'cur' : ''}" data-i="${i}">
         <span class="slot">${i + 1}</span>
-        <span class="nm">${esc(s.name)}<small>${(s.frames / 44100).toFixed(2)} s · ${s.channels === 2 ? 'stereo' : 'mono'}${s.slices && s.slices.length ? ` · ${s.slices.length} slices` : ''}</small></span>
+        <span class="nm">${esc(s.name)}<small>${(s.frames / 44100).toFixed(2)} s · ${s.channels === 2 ? 'stereo' : 'mono'}${s.slices && s.slices.length ? ` · ${s.slices.length} slices` : ''}${s.looped ? ' · loop' : ''}</small></span>
         <button data-act="play" aria-label="Preview">▶</button>
-        <select data-act="slices" aria-label="Slices">${sliceOpts.map(n => `<option value="${n}" ${((s.slices || []).length === n) ? 'selected' : ''}>${n ? n + ' sl' : 'no sl'}</option>`).join('')}${s.slices && s.slices.length && !sliceOpts.includes(s.slices.length) ? `<option selected>${s.slices.length} sl</option>` : ''}</select>
-        ${assign ? `<button data-act="use">USE</button>` : `<button data-act="ren" aria-label="Rename">✎</button><button data-act="del" aria-label="Delete">🗑</button>`}
+        <select data-act="slices" aria-label="Slices">${sliceOpts.map(n => `<option value="${n}" ${(s.slices || []).length === n ? 'selected' : ''}>${n ? n + ' sl' : 'no sl'}</option>`).join('')}${s.slices && s.slices.length && !sliceOpts.includes(s.slices.length) ? `<option selected>${s.slices.length} sl</option>` : ''}</select>
+        <button data-act="loop" class="${s.looped ? 'key on' : ''}" aria-label="Loop">⟲</button>
+        ${assign ? '<button data-act="use">USE</button>' : '<button data-act="ren" aria-label="Rename">✎</button><button data-act="del" aria-label="Delete">🗑</button>'}
       </li>`).join('')}</ul>
-    <p class="note">Samples are converted to 44.1 kHz. Slices are an equal grid (perfect for drum chains); they are exported to the Octatrack as slice markers.</p>`);
+    <p class="note">Samples are converted to 44.1 kHz. Slices are an equal grid (perfect for drum chains) and are exported as slice markers. ⟲ = loop the sample (slot loop setting).</p>`);
 
   $('sAdd').onclick = () => $('sFile').click();
   $('sFile').onchange = async e => {
@@ -535,6 +698,7 @@ function openSamples(assign) {
     const i = Number(li.dataset.i);
     const s = S.project.samples[i];
     if (act === 'play') engine.previewSample(i);
+    if (act === 'loop') { s.looped = !s.looped; save(); openSamples(assign); }
     if (act === 'use') { assignSample(i, lockMode); closeSheet(); renderAll(); }
     if (act === 'ren') {
       const v = prompt('Sample name', s.name);
@@ -550,21 +714,26 @@ function openSamples(assign) {
     const i = Number(e.target.closest('li').dataset.i);
     const s = S.project.samples[i];
     s.slices = gridSlices(s.frames, Number(e.target.value));
-    S.project.tracks.forEach(t => { if (t.sample === i) { t.sliceMode = s.slices.length > 0; t.strt = 0; } });
+    forEachTrack(t => { if (t.sample === i) { t.sliceMode = s.slices.length > 0; setParam(t, 1, 0); } });
     save(); openSamples(assign); renderParams();
   });
+}
+
+function forEachTrack(fn) {
+  for (const b of S.project.banks) if (b) for (const p of b.parts) p.tracks.forEach(fn);
 }
 
 function assignSample(i, lockMode) {
   if (lockMode) {
     const steps = patTrack().steps;
-    if (!steps[S.sel]) steps[S.sel] = { kind: 'trig', cond: 0, locks: {} };
+    if (!steps[S.sel]) steps[S.sel] = newStep();
     steps[S.sel].locks.slot = i;
   } else {
     const t = trk();
     t.sample = i;
+    if (t.machine !== 'flex' && t.machine !== 'static') t.machine = 'flex';
     t.sliceMode = (S.project.samples[i].slices || []).length > 0;
-    t.strt = 0;
+    setParam(t, 1, 0);
   }
   save();
 }
@@ -575,8 +744,8 @@ async function deleteSample(i) {
   await store.deleteAudio(s.id);
   audioCache.delete(s.id);
   const fix = v => (v === i ? -1 : v > i ? v - 1 : v);
-  S.project.tracks.forEach(t => { t.sample = fix(t.sample); });
-  for (const p of S.project.patterns) for (const tr of p.tracks) for (const st of Object.values(tr.steps)) {
+  forEachTrack(t => { t.sample = fix(t.sample); });
+  for (const b of S.project.banks) if (b) for (const p of b.patterns) for (const tr of p.tracks) for (const st of Object.values(tr.steps)) {
     if (st.locks && st.locks.slot !== undefined) {
       const n = fix(st.locks.slot);
       if (n < 0) delete st.locks.slot; else st.locks.slot = n;
@@ -588,14 +757,14 @@ async function deleteSample(i) {
 function openExport() {
   const name = otName(S.project.name);
   const canShare = !!(navigator.canShare && navigator.share);
+  const used = S.project.banks.map((b, i) => (b ? BANK_LETTERS[i] : null)).filter(Boolean).join(', ');
   openSheet('EXPORT TO OCTATRACK', `
-    <p class="note">Creates <b>${name}.zip</b> containing a complete Octatrack project:</p>
-    <p class="note">• <b>${name}/</b> — project.work, markers.work, bank01–16, arr01–08<br>
-    • <b>AUDIO/${name}/</b> — ${S.project.samples.length} WAV files (44.1 kHz / 16‑bit) with .ot slice files</p>
+    <p class="note">Creates <b>${name}.zip</b> with a complete Octatrack project:</p>
+    <p class="note">• <b>${name}/</b> — project.work, markers.work, bank01–16, arr01–08 (banks with content: <b>${used}</b>)<br>
+    • <b>AUDIO/${name}/</b> — ${S.project.samples.length} WAV files (44.1 kHz / 16‑bit) with .ot files</p>
     <button class="big key accent" id="xGo">Build ${name}.zip</button>
     <div id="xOut"></div>
-    <p class="note"><b>On the Octatrack:</b> unzip, then copy both folders into your Set folder on the CF card (merge AUDIO, don't replace it) — via a card reader or USB DISK MODE. Then PROJECT › LOAD PROJECT › ${name}.<br>
-    Patterns go to <b>Bank A</b> (A01–A16), track sounds to <b>Part 1</b>, samples to <b>Flex slots 1–${Math.max(1, S.project.samples.length)}</b>.</p>`);
+    <p class="note"><b>On the Octatrack:</b> unzip, then copy both folders into your Set folder on the CF card (merge AUDIO, don't replace it). Then PROJECT › LOAD PROJECT › ${name}. Samples are in Flex and Static slots 1–${Math.max(1, S.project.samples.length)}.</p>`);
   $('xGo').onclick = async () => {
     $('xGo').disabled = true;
     $('xGo').textContent = 'Building…';
@@ -605,7 +774,7 @@ function openExport() {
       const url = URL.createObjectURL(blob);
       $('xOut').innerHTML = `<div class="row">
         <a class="key big" style="text-align:center;text-decoration:none" href="${url}" download="${name}.zip">⬇ Download (${(blob.size / 1048576).toFixed(1)} MB)</a>
-        ${canShare && navigator.canShare({ files: [file] }) ? `<button class="big" id="xShare">Share / Save to Files…</button>` : ''}</div>`;
+        ${canShare && navigator.canShare({ files: [file] }) ? '<button class="big" id="xShare">Share / Save to Files…</button>' : ''}</div>`;
       const sh = $('xShare');
       if (sh) sh.onclick = () => navigator.share({ files: [file], title: `${name}.zip` }).catch(() => {});
       $('xGo').textContent = 'Built ✓';

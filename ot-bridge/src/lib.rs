@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Turns an Octatrick project (JSON, produced by the web app) into the binary/text
-//! files of a real Octatrack project, using the reverse-engineered file formats
-//! implemented by the `ot-tools-io` crate.
+//! Turns an Octatrick project (JSON, produced by the web app) into the files of a real
+//! Octatrack project, using the reverse-engineered formats implemented by `ot-tools-io`.
 //!
 //! Output (paths relative to the Set folder on the CF card):
 //!   <PROJECT>/project.work, markers.work, bank01..16.work, arr01..08.work
 //!   AUDIO/<PROJECT>/<sample>.ot   (sample attribute files; the WAVs are written by the app)
+//!
+//! Track parameters are addressed by index 0..29 in the Octatrack's own order:
+//!   0-5 machine, 6-11 LFO (SPD1-3, DEP1-3), 12-17 AMP, 18-23 FX1, 24-29 FX2.
 
+use ot_tools_io::parts::{AudioTrackAmpParamsValues, AudioTrackFxParamsValues, LfoParamsValues};
 use ot_tools_io::settings::{LoopMode, SlotType, TimeStretchMode, TrigQuantizationMode};
 use ot_tools_io::slices::{Slice, SLICE_LOOP_POINT_DISABLED};
 use ot_tools_io::types::{SlotAttributes, SlotMarkers};
@@ -22,11 +25,10 @@ pub struct ProjectIn {
     pub name: String,
     pub bpm: f32,
     pub slots: Vec<SlotIn>,
-    pub tracks: Vec<TrackIn>,
-    pub patterns: Vec<PatternIn>,
+    pub banks: Vec<BankIn>,
 }
 
-/// One Flex sample slot.
+/// One sample, written to Flex slot `slot` and Static slot `slot`.
 #[derive(Deserialize)]
 pub struct SlotIn {
     /// 1-based slot number (1..=128)
@@ -35,43 +37,99 @@ pub struct SlotIn {
     pub path: String,
     /// Length in sample frames at 44.1 kHz
     pub frames: u32,
-    /// Slice start/end points in frames (empty = no slices)
     #[serde(default)]
     pub slices: Vec<[u32; 2]>,
-    /// Loop the sample (loop mode NORMAL)
     #[serde(default)]
     pub looped: bool,
 }
 
-/// Track settings stored in Part 1 (all values in Octatrack 0..127 units).
+#[derive(Deserialize)]
+pub struct BankIn {
+    /// 0-based bank index (0 = A .. 15 = P)
+    pub index: u8,
+    pub parts: Vec<PartIn>,
+    pub patterns: Vec<PatternIn>,
+}
+
+#[derive(Deserialize)]
+pub struct PartIn {
+    pub tracks: Vec<TrackIn>,
+    #[serde(default)]
+    pub scenes: Vec<SceneIn>,
+    #[serde(default)]
+    pub scene_a: u8,
+    #[serde(default = "default_scene_b")]
+    pub scene_b: u8,
+}
+fn default_scene_b() -> u8 {
+    8
+}
+
 #[derive(Deserialize)]
 pub struct TrackIn {
-    /// 0-based Flex slot id assigned to the track
+    /// Machine type: 0 Static, 1 Flex, 2 Thru, 3 Neighbor, 4 Pickup
+    pub machine: u8,
+    /// 0-based sample slot id used by the Flex and Static machines
     pub slot: u8,
     #[serde(default)]
-    pub slice_mode: bool,
-    pub ptch: u8,
-    pub strt: u8,
-    pub vol: u8,
-    pub bal: u8,
-    pub atk: u8,
-    pub hold: u8,
-    pub rel: u8,
-    pub hp: u8,
-    pub lp: u8,
-    pub reso: u8,
+    pub slice: bool,
+    #[serde(default)]
+    pub len_mode: u8,
+    /// Machine page values per machine type (6 each)
+    pub flex: [u8; 6],
+    pub static_m: [u8; 6],
+    pub thru: [u8; 6],
+    pub pickup: [u8; 6],
+    /// Parameter values 6..29 (LFO, AMP, FX1, FX2)
+    pub v: Vec<u8>,
+    pub fx1: u8,
+    pub fx2: u8,
+    pub fx1_setup: [u8; 6],
+    pub fx2_setup: [u8; 6],
+    pub lfo_pmtr: [u8; 3],
+    pub lfo_wave: [u8; 3],
+    pub lfo_mult: [u8; 3],
+    pub lfo_trig: [u8; 3],
     pub level: u8,
+}
+
+#[derive(Deserialize, Default)]
+pub struct SceneIn {
+    /// Per track: parameter index ("0".."29") -> value
+    #[serde(default)]
+    pub tracks: Vec<HashMap<String, u8>>,
+    /// Per track ("0".."7"): scene level (XLV)
+    #[serde(default)]
+    pub xlv: HashMap<String, u8>,
 }
 
 #[derive(Deserialize)]
 pub struct PatternIn {
     pub length: u8,
+    #[serde(default)]
+    pub part: u8,
+    #[serde(default)]
+    pub scale_mode: u8,
+    #[serde(default = "default_scale")]
+    pub scale: u8,
+    #[serde(default)]
+    pub swing: u8,
     pub tracks: Vec<PatternTrackIn>,
+}
+fn default_scale() -> u8 {
+    2
 }
 
 #[derive(Deserialize)]
 pub struct PatternTrackIn {
+    #[serde(default = "default_len")]
+    pub len: u8,
+    #[serde(default = "default_scale")]
+    pub scale: u8,
     pub steps: Vec<StepIn>,
+}
+fn default_len() -> u8 {
+    16
 }
 
 #[derive(Deserialize)]
@@ -80,12 +138,22 @@ pub struct StepIn {
     pub i: u8,
     /// "trig" (sample trig) or "lock" (trigless parameter-lock trig)
     pub kind: String,
-    /// Trig condition id as stored by the Octatrack (0 = none)
     #[serde(default)]
     pub cond: u8,
-    /// Parameter locks: ptch, strt, vol, bal, hp, lp, reso, slot (0-based flex slot)
+    /// Parameter locks: "0".."29" -> value, "slot" -> 0-based sample slot
     #[serde(default)]
     pub locks: HashMap<String, u8>,
+    /// Micro timing in 1/384 bar units (-23..=23)
+    #[serde(default)]
+    pub micro: i8,
+    /// Trig count 1..=8
+    #[serde(default = "one")]
+    pub count: u8,
+    #[serde(default)]
+    pub slide: bool,
+}
+fn one() -> u8 {
+    1
 }
 
 pub type Files = Vec<(String, Vec<u8>)>;
@@ -104,32 +172,231 @@ pub fn trig_mask_pos(step: usize) -> (usize, u8) {
     (byte, 1u8 << (step % 8))
 }
 
-fn tempo_x24(bpm: f32) -> u32 {
-    ((bpm.clamp(30.0, 300.0) * 24.0).round()) as u32
+/// Encode trig count, condition and micro timing into the two interleaved bytes.
+pub fn encode_trig_extra(count: u8, cond: u8, micro: i8) -> (u8, u8) {
+    let n = (micro.clamp(-23, 23) as i16).rem_euclid(64) as u8; // 6-bit two's complement
+    let b1 = (count.clamp(1, 8) - 1) * 32 + (n >> 1);
+    let b2 = cond.min(64) + 128 * (n & 1);
+    (b1, b2)
 }
 
-fn markers_for(slot: &SlotIn) -> Result<SlotMarkers, String> {
-    let mut m = SlotMarkers {
-        trim_offset: 0,
-        trim_end: slot.frames,
-        loop_point: 0,
-        ..Default::default()
-    };
+fn tempo_x24(bpm: f32) -> u32 {
+    (bpm.clamp(30.0, 300.0) * 24.0).round() as u32
+}
+
+fn markers_for(slot: &SlotIn) -> SlotMarkers {
+    let mut m = SlotMarkers { trim_offset: 0, trim_end: slot.frames, loop_point: 0, ..Default::default() };
     for (n, [s, e]) in slot.slices.iter().take(64).enumerate() {
-        m.slices[n] = Slice {
-            trim_start: *s,
-            trim_end: (*e).min(slot.frames),
-            loop_start: SLICE_LOOP_POINT_DISABLED,
-        };
+        m.slices[n] = Slice { trim_start: *s, trim_end: (*e).min(slot.frames), loop_start: SLICE_LOOP_POINT_DISABLED };
     }
     m.slice_count = slot.slices.len().min(64) as u32;
-    Ok(m)
+    m
 }
 
 fn bars_x100(frames: u32, bpm: f32) -> u32 {
-    let seconds = frames as f64 / 44100.0;
-    let bars = seconds * bpm as f64 / 60.0 / 4.0;
+    let bars = frames as f64 / 44100.0 * bpm as f64 / 60.0 / 4.0;
     (bars * 100.0).round().max(1.0) as u32
+}
+
+/// Mutable access to the six fields of each parameter group, by index 0..29.
+struct ParamRefs<'a> {
+    machine: [&'a mut u8; 6],
+    lfo: &'a mut LfoParamsValues,
+    amp: &'a mut AudioTrackAmpParamsValues,
+    fx1: &'a mut AudioTrackFxParamsValues,
+    fx2: &'a mut AudioTrackFxParamsValues,
+}
+
+impl ParamRefs<'_> {
+    fn set(&mut self, i: usize, v: u8) {
+        let v = v.min(127);
+        match i {
+            0..=5 => *self.machine[i] = v,
+            6 => self.lfo.spd1 = v,
+            7 => self.lfo.spd2 = v,
+            8 => self.lfo.spd3 = v,
+            9 => self.lfo.dep1 = v,
+            10 => self.lfo.dep2 = v,
+            11 => self.lfo.dep3 = v,
+            12 => self.amp.atk = v,
+            13 => self.amp.hold = v,
+            14 => self.amp.rel = v,
+            15 => self.amp.vol = v,
+            16 => self.amp.bal = v,
+            17 => self.amp.f = v,
+            18..=23 => set_fx(self.fx1, i - 18, v),
+            24..=29 => set_fx(self.fx2, i - 24, v),
+            _ => {}
+        }
+    }
+}
+
+fn set_fx(fx: &mut AudioTrackFxParamsValues, k: usize, v: u8) {
+    match k {
+        0 => fx.param_1 = v,
+        1 => fx.param_2 = v,
+        2 => fx.param_3 = v,
+        3 => fx.param_4 = v,
+        4 => fx.param_5 = v,
+        _ => fx.param_6 = v,
+    }
+}
+
+fn set6(dst: [&mut u8; 6], src: &[u8; 6]) {
+    for (d, s) in dst.into_iter().zip(src.iter()) {
+        *d = (*s).min(127);
+    }
+}
+
+fn idx(k: &str) -> Option<usize> {
+    k.parse::<usize>().ok().filter(|i| *i < 30)
+}
+
+fn fill_part(part: &mut ot_tools_io::types::Part, pin: &PartIn) {
+    for (t, tr) in pin.tracks.iter().take(8).enumerate() {
+        part.audio_track_machine_types[t] = tr.machine.min(4);
+        let slot = &mut part.audio_track_machine_slots[t];
+        slot.flex_slot_id = tr.slot.min(127);
+        slot.static_slot_id = tr.slot.min(127);
+
+        let mp = &mut part.audio_track_machine_params[t];
+        for (m, src) in [(&mut mp.flex_machine, &tr.flex), (&mut mp.static_machine, &tr.static_m)] {
+            set6([&mut m.ptch, &mut m.strt, &mut m.len, &mut m.rate, &mut m.rtrg, &mut m.rtim], src);
+        }
+        let th = &mut mp.thru_machine;
+        set6([&mut th.in_ab, &mut th.vol_ab, &mut th.unused_1, &mut th.in_cd, &mut th.vol_cd, &mut th.unused_2], &tr.thru);
+        let pk = &mut mp.pickup_machine;
+        set6([&mut pk.ptch, &mut pk.dir, &mut pk.len, &mut pk.unused_1, &mut pk.gain, &mut pk.op], &tr.pickup);
+
+        let ms = &mut part.audio_track_machine_setup[t];
+        for m in [&mut ms.flex_machine, &mut ms.static_machine] {
+            m.slic = u8::from(tr.slice);
+            m.len = tr.len_mode.min(2);
+        }
+
+        part.audio_track_fx1[t] = tr.fx1;
+        part.audio_track_fx2[t] = tr.fx2;
+        let vals = &mut part.audio_track_params_values[t];
+        let mut dummy = [0u8; 6];
+        let [d0, d1, d2, d3, d4, d5] = &mut dummy;
+        let mut refs = ParamRefs { machine: [d0, d1, d2, d3, d4, d5], lfo: &mut vals.lfo, amp: &mut vals.amp, fx1: &mut vals.fx1, fx2: &mut vals.fx2 };
+        for (k, v) in tr.v.iter().take(24).enumerate() {
+            refs.set(k + 6, *v);
+        }
+
+        let su = &mut part.audio_track_params_setup[t];
+        let f1 = &mut su.fx1;
+        set6([&mut f1.setting1, &mut f1.setting2, &mut f1.setting3, &mut f1.setting4, &mut f1.setting5, &mut f1.setting6], &tr.fx1_setup);
+        let f2 = &mut su.fx2;
+        set6([&mut f2.setting1, &mut f2.setting2, &mut f2.setting3, &mut f2.setting4, &mut f2.setting5, &mut f2.setting6], &tr.fx2_setup);
+        let l1 = &mut su.lfo_setup_1;
+        l1.lfo1_pmtr = tr.lfo_pmtr[0].min(29);
+        l1.lfo2_pmtr = tr.lfo_pmtr[1].min(29);
+        l1.lfo3_pmtr = tr.lfo_pmtr[2].min(29);
+        l1.lfo1_wave = tr.lfo_wave[0];
+        l1.lfo2_wave = tr.lfo_wave[1];
+        l1.lfo3_wave = tr.lfo_wave[2];
+        let l2 = &mut su.lfo_setup_2;
+        l2.lfo1_mult = tr.lfo_mult[0];
+        l2.lfo2_mult = tr.lfo_mult[1];
+        l2.lfo3_mult = tr.lfo_mult[2];
+        l2.lfo1_trig = tr.lfo_trig[0];
+        l2.lfo2_trig = tr.lfo_trig[1];
+        l2.lfo3_trig = tr.lfo_trig[2];
+
+        part.audio_track_volumes[t].main = tr.level.min(127);
+    }
+
+    part.active_scenes.scene_a = pin.scene_a.min(15);
+    part.active_scenes.scene_b = pin.scene_b.min(15);
+    for (s, sc) in pin.scenes.iter().take(16).enumerate() {
+        for (t, locks) in sc.tracks.iter().take(8).enumerate() {
+            let sp = &mut part.scenes[s][t];
+            let m = &mut sp.machine;
+            let mut refs = ParamRefs {
+                machine: [&mut m.param1, &mut m.param2, &mut m.param3, &mut m.param4, &mut m.param5, &mut m.param6],
+                lfo: &mut sp.lfo, amp: &mut sp.amp, fx1: &mut sp.fx1, fx2: &mut sp.fx2,
+            };
+            for (k, v) in locks {
+                if let Some(i) = idx(k) {
+                    refs.set(i, *v);
+                }
+            }
+        }
+        for (k, v) in &sc.xlv {
+            if let Ok(t) = k.parse::<usize>() {
+                if t < 8 {
+                    part.scene_xlvs[s].track_xlvs[t] = (*v).min(127);
+                }
+            }
+        }
+    }
+}
+
+fn fill_pattern(pat: &mut ot_tools_io::types::Pattern, pin: &PatternIn, tempo: u32, machines: &[u8; 8]) {
+    pat.part_assignment = pin.part.min(3);
+    let len = pin.length.clamp(2, 64);
+    pat.scale.master_len = len;
+    pat.scale.master_len_per_track = len;
+    pat.scale.master_len_per_track_multiplier = 0;
+    pat.scale.master_scale = pin.scale.min(6);
+    pat.scale.master_scale_per_track = pin.scale.min(6);
+    pat.scale.scale_mode = pin.scale_mode.min(1);
+    pat.tempo_1 = (tempo >> 8) as u8;
+    pat.tempo_2 = (tempo & 0xff) as u8;
+    for (t, tin) in pin.tracks.iter().take(8).enumerate() {
+        let tr = &mut pat.audio_track_trigs[t];
+        tr.swing_amount = pin.swing.min(30);
+        tr.scale_per_track_mode.per_track_len = tin.len.clamp(2, 64);
+        tr.scale_per_track_mode.per_track_scale = tin.scale.min(6);
+        let track_len = if pin.scale_mode == 1 { tin.len.clamp(2, 64) } else { len } as usize;
+        for st in &tin.steps {
+            let i = st.i as usize;
+            if i >= 64 {
+                continue;
+            }
+            let (byte, bit) = trig_mask_pos(i);
+            if st.kind == "lock" {
+                tr.trig_masks.plock[byte] |= bit;
+            } else {
+                tr.trig_masks.trigger[byte] |= bit;
+            }
+            if st.slide {
+                tr.trig_masks.slide[byte] |= bit;
+            }
+            let (b1, b2) = encode_trig_extra(st.count, st.cond, st.micro);
+            tr.trig_offsets_repeats_conditions[i].count = b1;
+            tr.trig_offsets_repeats_conditions[i].condition = b2;
+            // the Octatrack mirrors a micro-timed first trig onto the first trig of unused pages
+            if i == 0 && st.micro != 0 {
+                let (o1, o2) = encode_trig_extra(1, 0, st.micro);
+                for p in [16usize, 32, 48] {
+                    if p >= track_len {
+                        let e = &mut tr.trig_offsets_repeats_conditions[p];
+                        e.count = (e.count & 0b1110_0000) | o1;
+                        e.condition = (e.condition & 0x7f) | o2;
+                    }
+                }
+            }
+            let pl = &mut tr.plocks[i];
+            let m = &mut pl.machine;
+            let mut refs = ParamRefs {
+                machine: [&mut m.param1, &mut m.param2, &mut m.param3, &mut m.param4, &mut m.param5, &mut m.param6],
+                lfo: &mut pl.lfo, amp: &mut pl.amp, fx1: &mut pl.fx1, fx2: &mut pl.fx2,
+            };
+            for (k, v) in &st.locks {
+                if let Some(ix) = idx(k) {
+                    refs.set(ix, *v);
+                } else if k == "slot" {
+                    if machines[t] == 0 {
+                        pl.static_slot_id = (*v).min(127);
+                    } else {
+                        pl.flex_slot_id = (*v).min(127);
+                    }
+                }
+            }
+        }
+    }
 }
 
 pub fn build(p: &ProjectIn) -> Result<Files, String> {
@@ -137,7 +404,7 @@ pub fn build(p: &ProjectIn) -> Result<Files, String> {
     let tempo = tempo_x24(p.bpm);
     let mut files: Files = Vec::new();
 
-    // ---- project.work (text) + markers.work + .ot sample attribute files ----
+    // ---- project.work + markers.work + .ot files ----
     let mut project = ProjectFile::default();
     project.settings.tempo.tempo = tempo;
     project.settings.tempo.pattern_tempo_enabled = false;
@@ -150,33 +417,24 @@ pub fn build(p: &ProjectIn) -> Result<Files, String> {
         let idx = (s.slot - 1) as usize;
         let loop_mode = if s.looped { LoopMode::Normal } else { LoopMode::Off };
         let stretch = if s.looped { TimeStretchMode::Normal } else { TimeStretchMode::Off };
-        project.slots.flex_slots[idx] = Some(
-            SlotAttributes::new(
-                SlotType::Flex,
-                s.slot,
-                Some(PathBuf::from(&s.path)),
-                Some(stretch),
-                Some(loop_mode),
-                Some(TrigQuantizationMode::default()),
-                Some(48),
-                Some(tempo as u16),
+        for kind in [SlotType::Flex, SlotType::Static] {
+            let attrs = SlotAttributes::new(
+                kind, s.slot, Some(PathBuf::from(&s.path)), Some(stretch), Some(loop_mode),
+                Some(TrigQuantizationMode::default()), Some(48), Some(tempo as u16),
             )
-            .map_err(err)?,
-        );
-        let m = markers_for(s)?;
+            .map_err(err)?;
+            match kind {
+                SlotType::Flex => project.slots.flex_slots[idx] = Some(attrs),
+                SlotType::Static => project.slots.static_slots[idx] = Some(attrs),
+            }
+        }
+        let m = markers_for(s);
         markers.flex_slots[idx] = m;
+        markers.static_slots[idx] = m;
 
         let bars = bars_x100(s.frames, p.bpm);
-        let ot = SampleSettingsFile::new(
-            m,
-            Some(48),
-            Some(tempo),
-            Some(bars),
-            Some(bars),
-            Some(stretch),
-            Some(TrigQuantizationMode::default()),
-            Some(loop_mode),
-        )
+        let ot = SampleSettingsFile::new(m, Some(48), Some(tempo), Some(bars), Some(bars), Some(stretch),
+            Some(TrigQuantizationMode::default()), Some(loop_mode))
         .map_err(err)?;
         let wav_name = s.path.rsplit('/').next().unwrap_or("sample.wav");
         let ot_name = match wav_name.rfind('.') {
@@ -185,78 +443,34 @@ pub fn build(p: &ProjectIn) -> Result<Files, String> {
         };
         files.push((format!("AUDIO/{dir}/{ot_name}"), ot.to_bytes().map_err(err)?));
     }
-
     files.push((format!("{dir}/project.work"), project.to_bytes().map_err(err)?));
     files.push((format!("{dir}/markers.work"), markers.to_bytes().map_err(err)?));
 
-    // ---- bank01.work: Part 1 + up to 16 patterns ----
-    let mut bank = BankFile::default();
-    for part in [&mut bank.parts_unsaved[0], &mut bank.parts_saved[0]] {
-        for (t, tr) in p.tracks.iter().take(8).enumerate() {
-            part.audio_track_machine_types[t] = 1; // Flex
-            part.audio_track_machine_slots[t].flex_slot_id = tr.slot.min(127);
-            let fm = &mut part.audio_track_machine_params[t].flex_machine;
-            fm.ptch = tr.ptch.min(127);
-            fm.strt = tr.strt.min(127);
-            part.audio_track_machine_setup[t].flex_machine.slic = u8::from(tr.slice_mode);
-            let v = &mut part.audio_track_params_values[t];
-            v.amp.vol = tr.vol.min(127);
-            v.amp.bal = tr.bal.min(127);
-            v.amp.atk = tr.atk.min(127);
-            v.amp.hold = tr.hold.min(127);
-            v.amp.rel = tr.rel.min(127);
-            v.fx1.param_1 = tr.hp.min(127);
-            v.fx1.param_2 = tr.lp.min(127);
-            v.fx1.param_3 = tr.reso.min(127);
-            part.audio_track_volumes[t].main = tr.level.min(127);
+    // ---- banks ----
+    let blank_bank = BankFile::default().to_bytes().map_err(err)?;
+    for b in 0..16u8 {
+        let name = format!("{dir}/bank{:02}.work", b + 1);
+        let Some(bin) = p.banks.iter().find(|x| x.index == b) else {
+            files.push((name, blank_bank.clone()));
+            continue;
+        };
+        let mut bank = BankFile::default();
+        for (pi, pin) in bin.parts.iter().take(4).enumerate() {
+            fill_part(&mut bank.parts_unsaved[pi], pin);
+            fill_part(&mut bank.parts_saved[pi], pin);
         }
-    }
-
-    for (pi, pat_in) in p.patterns.iter().take(16).enumerate() {
-        let pat = &mut bank.patterns[pi];
-        pat.part_assignment = 0;
-        pat.scale.master_len = pat_in.length.clamp(2, 64);
-        pat.tempo_1 = (tempo >> 8) as u8;
-        pat.tempo_2 = (tempo & 0xff) as u8;
-        for (t, tr_in) in pat_in.tracks.iter().take(8).enumerate() {
-            let tr = &mut pat.audio_track_trigs[t];
-            for st in &tr_in.steps {
-                let i = st.i as usize;
-                if i >= 64 {
-                    continue;
-                }
-                let (byte, bit) = trig_mask_pos(i);
-                match st.kind.as_str() {
-                    "lock" => tr.trig_masks.plock[byte] |= bit,
-                    _ => tr.trig_masks.trigger[byte] |= bit,
-                }
-                if st.cond <= 64 {
-                    tr.trig_offsets_repeats_conditions[i].condition = st.cond;
-                }
-                let pl = &mut tr.plocks[i];
-                for (k, v) in &st.locks {
-                    let v = (*v).min(127);
-                    match k.as_str() {
-                        "ptch" => pl.machine.param1 = v,
-                        "strt" => pl.machine.param2 = v,
-                        "vol" => pl.amp.vol = v,
-                        "bal" => pl.amp.bal = v,
-                        "hp" => pl.fx1.param_1 = v,
-                        "lp" => pl.fx1.param_2 = v,
-                        "reso" => pl.fx1.param_3 = v,
-                        "slot" => pl.flex_slot_id = v,
-                        _ => {}
-                    }
+        for (pi, pat_in) in bin.patterns.iter().take(16).enumerate() {
+            let mut machines = [1u8; 8];
+            if let Some(part) = bin.parts.get(pat_in.part as usize) {
+                for (t, tr) in part.tracks.iter().take(8).enumerate() {
+                    machines[t] = tr.machine;
                 }
             }
+            fill_pattern(&mut bank.patterns[pi], pat_in, tempo, &machines);
         }
+        files.push((name, bank.to_bytes().map_err(err)?));
     }
-    files.push((format!("{dir}/bank01.work"), bank.to_bytes().map_err(err)?));
 
-    let blank_bank = BankFile::default().to_bytes().map_err(err)?;
-    for b in 2..=16 {
-        files.push((format!("{dir}/bank{b:02}.work"), blank_bank.clone()));
-    }
     let arr = ArrangementFile::default().to_bytes().map_err(err)?;
     for a in 1..=8 {
         files.push((format!("{dir}/arr{a:02}.work"), arr.clone()));
@@ -282,8 +496,7 @@ mod wasm {
     /// Returns an array of [path, Uint8Array] pairs.
     #[wasm_bindgen]
     pub fn build_octatrack_project(json: &str) -> Result<js_sys::Array, JsValue> {
-        let p: super::ProjectIn =
-            serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let p: super::ProjectIn = serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
         let files = super::build(&p).map_err(|e| JsValue::from_str(&e))?;
         let out = js_sys::Array::new();
         for (path, bytes) in files {

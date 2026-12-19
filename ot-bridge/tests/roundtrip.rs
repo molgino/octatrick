@@ -3,10 +3,32 @@ use ot_bridge::*;
 use ot_tools_io::{BankFile, CheckFileIntegrity, MarkersFile, OctatrackFileIO, ProjectFile, SampleSettingsFile};
 use std::collections::HashMap;
 
+fn track(machine: u8, slot: u8) -> TrackIn {
+    let mut v = vec![32, 32, 32, 0, 0, 0, 0, 127, 127, 64, 64, 127, 0, 127, 0, 64, 0, 64, 47, 0, 127, 0, 127, 0];
+    if slot == 1 { v[19 - 6] = 70; } // FX1 WDTH
+    TrackIn {
+        machine, slot, slice: slot == 1, len_mode: 0,
+        flex: [64, 0, 0, 127, 0, 79], static_m: [64, 0, 0, 127, 0, 79], thru: [0, 64, 0, 0, 64, 0], pickup: [64, 2, 1, 127, 64, 1],
+        v, fx1: if slot == 2 { 28 } else { 4 }, fx2: if slot == 3 { 22 } else { 8 },
+        fx1_setup: [0, 0, 1, 0, 3, 0], fx2_setup: [0, 1, 127, 1, 0, 0],
+        lfo_pmtr: [19, 0, 24], lfo_wave: [1, 0, 6], lfo_mult: [2, 0, 0], lfo_trig: [1, 0, 0], level: 108,
+    }
+}
+
+fn locks(pairs: &[(&str, u8)]) -> HashMap<String, u8> {
+    pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect()
+}
+
+fn step(i: u8, kind: &str, cond: u8, l: &[(&str, u8)], micro: i8, count: u8, slide: bool) -> StepIn {
+    StepIn { i, kind: kind.into(), cond, locks: locks(l), micro, count, slide }
+}
+
 fn demo() -> ProjectIn {
-    let mut locks = HashMap::new();
-    locks.insert("ptch".to_string(), 76u8);
-    locks.insert("slot".to_string(), 1u8);
+    let mut scene = SceneIn { tracks: vec![HashMap::new(); 8], xlv: HashMap::new() };
+    scene.tracks[0] = locks(&[("19", 40), ("29", 100)]);
+    scene.xlv.insert("2".into(), 90);
+    let mut scenes: Vec<SceneIn> = (0..16).map(|_| SceneIn::default()).collect();
+    scenes[8] = scene;
     ProjectIn {
         name: "My Song!".into(),
         bpm: 128.0,
@@ -14,17 +36,42 @@ fn demo() -> ProjectIn {
             SlotIn { slot: 1, path: "../AUDIO/MY_SONG_/kick.wav".into(), frames: 22050, slices: vec![], looped: false },
             SlotIn { slot: 2, path: "../AUDIO/MY_SONG_/chain.wav".into(), frames: 44100, slices: vec![[0, 11025], [11025, 22050], [22050, 44100]], looped: false },
         ],
-        tracks: (0..8).map(|t| TrackIn { slot: t, slice_mode: t == 1, ptch: 64, strt: 0, vol: 64, bal: 64, atk: 0, hold: 127, rel: 127, hp: 0, lp: 127, reso: 0, level: 108 }).collect(),
-        patterns: vec![PatternIn {
-            length: 32,
-            tracks: vec![PatternTrackIn { steps: vec![
-                StepIn { i: 0, kind: "trig".into(), cond: 0, locks: HashMap::new() },
-                StepIn { i: 4, kind: "trig".into(), cond: 19, locks: locks.clone() },
-                StepIn { i: 9, kind: "lock".into(), cond: 0, locks: locks.clone() },
-                StepIn { i: 20, kind: "trig".into(), cond: 0, locks: HashMap::new() },
-            ]}],
+        banks: vec![BankIn {
+            index: 2, // bank C
+            parts: vec![
+                PartIn { tracks: (0..8).map(|t| track(if t == 4 { 2 } else if t == 5 { 3 } else if t == 6 { 0 } else { 1 }, t)).collect(), scenes, scene_a: 0, scene_b: 8 },
+                PartIn { tracks: (0..8).map(|t| track(1, t)).collect(), scenes: vec![], scene_a: 0, scene_b: 8 },
+            ],
+            patterns: vec![
+                PatternIn { length: 32, part: 0, scale_mode: 0, scale: 2, swing: 12, tracks: vec![
+                    PatternTrackIn { len: 16, scale: 2, steps: vec![
+                        step(0, "trig", 0, &[], -23, 1, false),
+                        step(4, "trig", 19, &[("0", 76), ("slot", 1), ("19", 30), ("9", 100)], 6, 3, true),
+                        step(9, "lock", 0, &[("0", 76)], 0, 1, false),
+                        step(20, "trig", 64, &[], 0, 8, false),
+                    ]},
+                    PatternTrackIn { len: 16, scale: 2, steps: vec![] },
+                ]},
+                PatternIn { length: 48, part: 1, scale_mode: 1, scale: 4, swing: 0, tracks: (0..8).map(|t| PatternTrackIn { len: 12 + t, scale: 3, steps: vec![] }).collect() },
+            ],
         }],
     }
+}
+
+#[test]
+fn micro_timing_matches_device_examples() {
+    // (offset/384, count, cond) -> bytes observed on a device (see ot-tools-io docs)
+    assert_eq!(encode_trig_extra(1, 0, -23), (20, 128));
+    assert_eq!(encode_trig_extra(1, 0, -12), (26, 0));
+    assert_eq!(encode_trig_extra(1, 0, -6), (29, 0));
+    assert_eq!(encode_trig_extra(1, 0, -3), (30, 128));
+    assert_eq!(encode_trig_extra(1, 0, 3), (1, 128));
+    assert_eq!(encode_trig_extra(1, 0, 6), (3, 0));
+    assert_eq!(encode_trig_extra(1, 0, 12), (6, 0));
+    assert_eq!(encode_trig_extra(1, 0, 23), (11, 128));
+    assert_eq!(encode_trig_extra(2, 1, -23), (52, 129));
+    assert_eq!(encode_trig_extra(3, 2, 12), (70, 2));
+    assert_eq!(encode_trig_extra(8, 64, 0), (224, 64));
 }
 
 #[test]
@@ -32,43 +79,67 @@ fn files_parse_back_and_checksums_are_valid() {
     let files = build(&demo()).unwrap();
     let get = |p: &str| files.iter().find(|(n, _)| n == p).unwrap_or_else(|| panic!("missing {p}")).1.clone();
 
-    // project file
     let proj = ProjectFile::from_bytes(&get("MY_SONG_/project.work")).unwrap();
     assert_eq!(proj.settings.tempo.tempo, 128 * 24);
-    let s2 = proj.slots.flex_slots[1].as_ref().unwrap();
-    assert_eq!(s2.path.as_ref().unwrap().to_str().unwrap(), "../AUDIO/MY_SONG_/chain.wav");
+    assert!(proj.slots.flex_slots[1].is_some() && proj.slots.static_slots[1].is_some());
 
-    // markers
     let mk = MarkersFile::from_bytes(&get("MY_SONG_/markers.work")).unwrap();
     assert!(mk.check_integrity().unwrap());
     assert_eq!(mk.flex_slots[1].slice_count, 3);
-    assert_eq!(mk.flex_slots[1].trim_end, 44100);
+    assert_eq!(mk.static_slots[1].slice_count, 3);
 
-    // .ot
     let ot = SampleSettingsFile::from_bytes(&get("AUDIO/MY_SONG_/chain.ot")).unwrap();
     assert!(ot.check_integrity().unwrap());
-    assert_eq!(ot.slices_len, 3);
-    assert_eq!(get("AUDIO/MY_SONG_/chain.ot").len(), 832);
 
-    // bank
-    let bank = BankFile::from_bytes(&get("MY_SONG_/bank01.work")).unwrap();
+    // bank C written, others blank
+    let blank = BankFile::default().to_bytes().unwrap();
+    assert_eq!(get("MY_SONG_/bank01.work"), blank);
+    let bank = BankFile::from_bytes(&get("MY_SONG_/bank03.work")).unwrap();
     assert!(bank.check_integrity().unwrap());
+
+    // part 1
+    let part = &bank.parts_unsaved[0];
+    assert_eq!(part.audio_track_machine_types.iter().copied().collect::<Vec<_>>(), vec![1, 1, 1, 1, 2, 3, 0, 1]);
+    assert_eq!(part.audio_track_fx1[2], 28);
+    assert_eq!(part.audio_track_fx2[3], 22);
+    assert_eq!(part.audio_track_params_values[1].fx1.param_2, 70);
+    assert_eq!(part.audio_track_params_setup[0].lfo_setup_1.lfo1_pmtr, 19);
+    assert_eq!(part.audio_track_params_setup[0].lfo_setup_1.lfo3_wave, 6);
+    assert_eq!(part.audio_track_params_setup[0].lfo_setup_2.lfo1_mult, 2);
+    assert_eq!(part.audio_track_machine_setup[1].flex_machine.slic, 1);
+    assert_eq!(part.scenes[8][0].fx1.param_2, 40);
+    assert_eq!(part.scenes[8][0].fx2.param_6, 100);
+    assert_eq!(part.scenes[8][0].amp.vol, 255);
+    assert_eq!(part.scene_xlvs[8].track_xlvs[2], 90);
+    assert_eq!(part.active_scenes.scene_b, 8);
+    assert_eq!(bank.parts_saved[0].audio_track_fx1[2], 28);
+
+    // pattern A01 of bank C
     let pat = &bank.patterns[0];
     assert_eq!(pat.scale.master_len, 32);
     let tr = &pat.audio_track_trigs[0];
-    // step 1 -> byte 7 bit0; step 5 -> byte 7 bit4; step 21 -> page2 1st half (byte 4) bit 4
+    assert_eq!(tr.swing_amount, 12);
     assert_eq!(tr.trig_masks.trigger[7], 0b0001_0001);
-    assert_eq!(tr.trig_masks.trigger[4], 0b0001_0000);
-    // step 10 lock trig -> page1 2nd half (byte 6) bit 1
+    assert_eq!(tr.trig_masks.slide[7], 0b0001_0000);
     assert_eq!(tr.trig_masks.plock[6], 0b0000_0010);
-    assert_eq!(tr.trig_offsets_repeats_conditions[4].condition, 19);
+    let e = &tr.trig_offsets_repeats_conditions;
+    assert_eq!((e[4].count, e[4].condition), (2 * 32 + 3, 19));
+    assert_eq!((e[0].count, e[0].condition), (20, 128));
+    assert_eq!((e[48].count, e[48].condition), (20, 128)); // first-trig offset mirrored on unused page 4
+    assert_eq!((e[16].count, e[16].condition), (0, 0));    // page 2 is in use (length 32)
+    assert_eq!((e[20].count, e[20].condition), (224, 64));
     assert_eq!(tr.plocks[4].machine.param1, 76);
+    assert_eq!(tr.plocks[4].fx1.param_2, 30);
+    assert_eq!(tr.plocks[4].lfo.dep1, 100);
     assert_eq!(tr.plocks[4].flex_slot_id, 1);
-    assert_eq!(tr.plocks[0].machine.param1, 255);
-    assert_eq!(bank.parts_unsaved[0].audio_track_machine_types[0], 1);
-    assert_eq!(bank.parts_unsaved[0].audio_track_machine_setup[1].flex_machine.slic, 1);
-    assert_eq!(files.iter().filter(|(n, _)| n.contains("bank")).count(), 16);
-    assert_eq!(files.iter().filter(|(n, _)| n.contains("/arr")).count(), 8);
+    assert_eq!(tr.plocks[4].amp.vol, 255);
+
+    // pattern A02: per-track mode on part 2
+    let p2 = &bank.patterns[1];
+    assert_eq!((p2.part_assignment, p2.scale.scale_mode, p2.scale.master_scale), (1, 1, 4));
+    assert_eq!(p2.audio_track_trigs[3].scale_per_track_mode.per_track_len, 15);
+    assert_eq!(p2.audio_track_trigs[3].scale_per_track_mode.per_track_scale, 3);
+    assert_eq!(files.iter().filter(|(n, _)| n.contains("/bank")).count(), 16);
 }
 
 #[test]

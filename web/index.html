@@ -37,20 +37,34 @@
   <section class="grid" id="grid"></section>
 
   <section class="stepbar hidden" id="stepbar">
-    <span id="stepLabel" class="steplabel">STEP 1</span>
-    <button id="kindBtn" class="key">TRIG</button>
-    <select id="condSel" aria-label="Trig condition"></select>
-    <button id="clrLocks" class="key">CLR</button>
-    <button id="stepDone" class="key accent">DONE</button>
+    <div class="sbrow">
+      <span id="stepLabel" class="steplabel">STEP 1</span>
+      <button id="kindBtn" class="key">TRIG</button>
+      <select id="condSel" aria-label="Trig condition"></select>
+      <button id="stepDone" class="key accent">DONE</button>
+    </div>
+    <div class="sbrow">
+      <label class="micro">µTIME <b id="microVal">0</b><input type="range" id="microIn" min="-23" max="23" value="0"></label>
+      <select id="countSel" aria-label="Trig count"></select>
+      <button id="slideBtn" class="key">SLIDE</button>
+      <button id="clrLocks" class="key">CLR</button>
+    </div>
+  </section>
+
+  <section class="scenebar">
+    <select id="sceneA" aria-label="Scene A"></select>
+    <input type="range" id="xfade" min="0" max="127" value="0" aria-label="Crossfader">
+    <select id="sceneB" aria-label="Scene B"></select>
+    <button id="sceneEdit" class="key">SCN</button>
   </section>
 
   <section class="params">
     <nav class="tabs" id="tabs"></nav>
-    <div id="srcExtra" class="srcextra"></div>
+    <div id="pageExtra" class="pageextra"></div>
     <div id="sliders" class="sliders"></div>
   </section>
 
-  <p class="hint" id="hint">Tap a step to add a trig · hold a step to p‑lock it · hold a track to mute</p>
+  <p class="hint" id="hint">Tap a step to add a trig · hold a step to p‑lock it · hold a track to mute · SCN edits scenes</p>
 </div>
 
 <div id="sheet" class="sheet hidden" role="dialog" aria-modal="true">

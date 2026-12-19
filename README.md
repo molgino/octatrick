@@ -8,15 +8,27 @@ runs full-screen and offline. Everything is saved on the phone automatically.
 
 ## What you can do
 
-- **8 tracks** that work like Octatrack audio tracks with Flex machines
-- **16 patterns** (Bank A, A01–A16), 2–64 steps, 4 pages, cue the next pattern while playing
-- **Trigs, trigless lock trigs and parameter locks**: hold a step, move a slider → that step is locked
-- **Trig conditions**: FILL / !FILL, PRE, NEI, 1ST, 1%–99%, A:B (1:2 … 8:8), with a FILL button
-- **Sample locks** (a different sample per step) and **slices** (STRT picks the slice)
-- Per-track **SRC** (pitch, start), **AMP** (attack, hold, release, volume, balance),
-  **FX1** multimode filter (base, width, Q) and level
-- **Samples**: built-in synthesized kit, import any audio file from the phone, record with the mic,
-  slice into 2–64 equal slices — up to 128 Flex slots
+- **8 audio tracks** with all five Octatrack machines: **Flex**, **Static**, **Thru** (phone mic as
+  live input), **Neighbor** (feeds the previous track through this track's effects) and **Pickup**
+  (exported; not playable in the app)
+- **16 banks × 16 patterns** (A01–P16) and **4 parts per bank**, with copy / paste / clear;
+  cue the next pattern while playing
+- **All parameter pages** per track:
+  - **SRC** – PTCH, STRT, LEN, RATE, RTRG, RTIM (Flex/Static), Thru and Neighbor inputs, slice mode, length mode
+  - **AMP** – ATK, HOLD, REL, VOL, BAL
+  - **LFO** – 3 LFOs with speed and depth, plus destination (any parameter), waveform, multiplier and trig mode
+  - **FX1 / FX2** – all Octatrack effect types: multimode filter, EQ, DJ EQ, phaser, flanger,
+    chorus, spatializer, comb filter, compressor, lo-fi; and on FX2 also delay, plate, spring and dark reverb
+  - **MIX** – track level and mute
+- **Scenes and crossfader**: 16 scenes per part, scene A / B slots, a crossfader, and scene locks
+  on any parameter, including track level (XLV)
+- **Trigs**: sample trigs, trigless lock trigs, **parameter locks** on every parameter, sample locks,
+  **trig conditions** (FILL / !FILL, PRE, NEI, 1ST, 1%–99%, A:B), **micro-timing** (±23/384),
+  **trig count** (1–8 hits per step), and **slide**
+- **Pattern setup**: length (1–64), scale (2× … 1/8×), *normal* or *per-track* mode with per-track
+  length and scale, and **swing**
+- **Samples**: built-in synthesized kit, import any audio file, record with the mic,
+  slice into 2–64 equal slices, loop on/off, up to 128 slots
 - **Export to Octatrack**: one ZIP with everything the Octatrack needs
 
 ## Exporting to the Octatrack
@@ -37,7 +49,7 @@ PROJECTNAME_README.txt
    the Octatrack's USB DISK MODE.
 3. On the Octatrack: **PROJECT › LOAD PROJECT › PROJECTNAME**.
 
-Mapping: patterns → Bank A, track settings → Part 1, sample *n* → Flex slot *n*, tempo → project tempo.
+Mapping: banks and patterns, parts, scenes and LFO setups go 1:1 into the project. Sample *n* goes into Flex slot *n* **and** Static slot *n*. Tempo becomes the project tempo. Banks you never touched are written as blank Octatrack banks.
 
 ## How the export works
 
@@ -53,17 +65,31 @@ Checks done during development (`ot-bridge/tests`):
   p-locks, slot paths and slice markers match what was entered in the app.
 
 Octatrick has not yet been tested by loading an export on Octatrack hardware, so please keep a
-card backup. Sounds are previewed with Octatrick's own engine, so filters and envelopes sound
-close to, but not exactly like, the Octatrack. Not exported yet: scenes, LFOs, FX2, micro-timing,
-trig repeats, swing, MIDI tracks, banks B–P.
+card backup.
+
+### What is approximate
+
+- **Sound**: the in-app preview is Octatrick's own Web Audio engine. Filters, envelopes and especially
+  the effects (reverbs, compressor, lo-fi, comb) are close to, but not exactly like, the Octatrack.
+  The *values* written to the project are what you set; only the preview differs.
+- **LFO destinations** are written in the order SRC, LFO, AMP, FX1, FX2 (6 parameters each). This order
+  is inferred from real project files, not documented.
+- A few effect parameter names (comb, plate, spring, DJ EQ) follow the manual as closely as I could,
+  but may differ slightly from the device's screen.
+
+### Not supported yet
+
+Arranger, MIDI tracks, the master track (T8 as master), custom LFO designer waveforms, effect setup
+pages beyond their defaults, recorder buffers / Pickup playback in the app, and project-level settings
+(MIDI, memory, mixer).
 
 ## Running it
 
 It is a static site in `web/` — no build step is needed to run it.
 
-- **On your phone:** enable GitHub Pages for this repository (Settings › Pages › Source: *GitHub
-  Actions*). The workflow in `.github/workflows/pages.yml` deploys `web/` on every push to `main`.
-  Open the Pages URL on your phone and use *Add to Home Screen*.
+- **On your phone:** the app is live at https://molgino.github.io/octatrick/web/ (GitHub Pages, deployed from `main`).
+  Open it on your phone and use *Add to Home Screen*. If you switch Pages to *GitHub Actions*, the
+  workflow in `.github/workflows/pages.yml` serves `web/` at the shorter URL instead.
 - **Locally:** `cd web && python3 -m http.server 8000`, then open http://localhost:8000
   (a plain `file://` open won't work because of ES modules and WebAssembly).
 

@@ -1,7 +1,7 @@
 // Export to an Octatrack project: WAVs (44.1 kHz / 16-bit) + .ot files + project.work,
 // markers.work, bank01-16.work, arr01-08.work, packed into a ZIP.
 import init, { build_octatrack_project } from '../pkg/ot_bridge.js';
-import { TRACKS, MAX_SLOTS } from './model.js';
+import { MAX_SLOTS } from './model.js';
 
 let wasmReady;
 function wasm() {
@@ -113,25 +113,42 @@ export async function buildExport(project, loadChannels) {
     });
   }
 
-  const input = {
-    name: dir,
-    bpm: project.bpm,
-    slots,
-    tracks: project.tracks.slice(0, TRACKS).map(t => ({
-      slot: Math.max(0, Math.min(127, t.sample < 0 ? 0 : t.sample)),
-      slice_mode: !!t.sliceMode,
-      ptch: t.ptch, strt: t.strt, vol: t.vol, bal: t.bal,
-      atk: t.atk, hold: t.hold, rel: t.rel, hp: t.hp, lp: t.lp, reso: t.reso, level: t.level,
-    })),
-    patterns: project.patterns.map(p => ({
-      length: p.length,
-      tracks: p.tracks.map(tr => ({
-        steps: Object.entries(tr.steps).map(([i, st]) => ({
-          i: Number(i), kind: st.kind, cond: st.cond || 0, locks: st.locks || {},
+  const machineId = { static: 0, flex: 1, thru: 2, neighbor: 3, pickup: 4 };
+  const banks = [];
+  project.banks.forEach((bank, index) => {
+    if (!bank) return;
+    banks.push({
+      index,
+      parts: bank.parts.map(part => ({
+        scene_a: part.sceneA,
+        scene_b: part.sceneB,
+        scenes: part.scenes.map(sc => ({ tracks: sc.tracks, xlv: sc.xlv })),
+        tracks: part.tracks.map(t => ({
+          machine: machineId[t.machine],
+          slot: Math.max(0, Math.min(127, t.sample < 0 ? 0 : t.sample)),
+          slice: !!t.sliceMode,
+          len_mode: t.lenMode || 0,
+          flex: t.mp.flex, static_m: t.mp.static, thru: t.mp.thru, pickup: t.mp.pickup,
+          v: t.v,
+          fx1: t.fx1, fx2: t.fx2, fx1_setup: t.fx1Setup, fx2_setup: t.fx2Setup,
+          lfo_pmtr: t.lfo.map(l => l.pmtr), lfo_wave: t.lfo.map(l => l.wave),
+          lfo_mult: t.lfo.map(l => l.mult), lfo_trig: t.lfo.map(l => l.trig),
+          level: t.level,
         })),
       })),
-    })),
-  };
+      patterns: bank.patterns.map(p => ({
+        length: p.length, part: p.part, scale_mode: p.scaleMode, scale: p.scale, swing: p.swing,
+        tracks: p.tracks.map(tr => ({
+          len: tr.len, scale: tr.scale,
+          steps: Object.entries(tr.steps).map(([i, st]) => ({
+            i: Number(i), kind: st.kind, cond: st.cond || 0, locks: st.locks || {},
+            micro: st.micro || 0, count: st.count || 1, slide: !!st.slide,
+          })),
+        })),
+      })),
+    });
+  });
+  const input = { name: dir, bpm: project.bpm, slots, banks };
 
   const out = build_octatrack_project(JSON.stringify(input));
   for (const [path, bytes] of out) files.push([path, bytes]);
@@ -151,9 +168,12 @@ function readme(dir, p) {
     `4. Eject, then on the Octatrack: PROJECT > LOAD PROJECT > ${dir}.`,
     '',
     'WHAT IS INSIDE',
-    '- Bank A, patterns A01-A16 with trigs, trigless lock trigs, trig conditions and parameter locks',
-    '- Part 1: 8 Flex machines with sample slots, pitch/start, AMP and FX1 filter settings',
-    '- Flex sample slots 1..N with slice markers (markers.work) and .ot files next to every WAV',
+    '- Banks A-P (every bank you used), each with Parts 1-4 and patterns 01-16',
+    '- Patterns: trigs, lock trigs, trig conditions, parameter locks, sample locks, micro timing,',
+    '  trig counts, slide trigs, swing, length/scale (normal or per-track mode), part assignment',
+    '- Parts: machines (Flex/Static/Thru/Neighbor), all SRC/AMP/LFO/FX1/FX2 values, FX types,',
+    '  LFO setup (destination, wave, multiplier, trig mode), track levels, 16 scenes + XLV',
+    '- Flex and Static sample slots 1..N with slice markers (markers.work) and .ot files',
     '',
     'Note: Octatrick previews sounds with its own engine, so filter/envelope settings will sound',
     'close to, but not identical with, the Octatrack. Keep a backup of your CF card before copying.',

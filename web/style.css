@@ -145,3 +145,29 @@ button:active { background: var(--key-hi); }
 .pageextra .r.lfo select { font-size: 12px; padding: 7px 2px; }
 .pageextra .r.lfo select.dst { flex: 1.7; }
 .pageextra .r.lfo select.mlt { flex: 0.8; }
+
+/* ---- sample library ---- */
+.sheettabs { margin-top: 6px; }
+.sheettabs button { font-size: 12px; padding: 9px 0; }
+.libq { width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; font-size: 15px; margin-top: 6px; }
+.chips { display: flex; gap: 6px; overflow-x: auto; padding: 8px 0 2px; scrollbar-width: none; }
+.chips::-webkit-scrollbar { display: none; }
+.chips button { flex: none; font-size: 12px; padding: 6px 10px; border-radius: 999px; white-space: nowrap; }
+.chips button small { color: var(--dim); margin-left: 2px; }
+.chips button.on { border-color: var(--sel); color: var(--sel); }
+.libprev { position: sticky; top: -12px; z-index: 2; background: var(--panel); padding: 8px 0 6px; margin-top: 4px; border-bottom: 1px solid var(--line); }
+.pvwave { position: relative; height: 56px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.pvwave .note { font-size: 12px; }
+.pvwave i { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--trig); display: none; }
+.wave { width: 72px; height: 26px; flex: none; }
+.wave path { stroke: var(--sel); stroke-width: 1.2; fill: none; }
+.wave.big { width: 100%; height: 52px; }
+.pvbar { display: flex; gap: 6px; align-items: center; margin-top: 6px; }
+.pvbar .key { min-width: 44px; }
+.pvbar .pvname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.samples.lib li { cursor: pointer; }
+.samples.lib li.cur { border-color: var(--sel); background: #13283c; }
+.samples.lib li.empty { justify-content: center; color: var(--dim); font-size: 12px; cursor: default; }
+.samples.lib [data-act="use"] { min-width: 52px; padding: 10px 8px; }
+.inproj { color: var(--trig); font-weight: 600; }
+.libimport { margin-top: 8px; } .libimport button { padding: 9px 8px; font-size: 13px; }

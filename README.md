@@ -29,6 +29,10 @@ runs full-screen and offline. Everything is saved on the phone automatically.
   length and scale, and **swing**
 - **Samples**: built-in synthesized kit, import any audio file, record with the mic,
   slice into 2–64 equal slices, loop on/off, up to 128 slots
+- **Sample library** that stays on the phone across projects: import single files, whole folders
+  or ZIP sample packs once, then browse by folder, search, and **prelisten** with one tap
+  (waveform, playhead, loop, auto-play). **USE** puts a sample on the track (or a sample lock) and
+  copies it into a project slot. ★ saves a project sample (such as a mic recording) into the library
 - **Export to Octatrack**: one ZIP with everything the Octatrack needs
 
 ## Exporting to the Octatrack

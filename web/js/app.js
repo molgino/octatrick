@@ -8,7 +8,8 @@ import {
 } from './model.js';
 import * as store from './store.js';
 import { decodeTo44k, gridSlices, startRecording, trimSilence } from './importer.js';
-import { buildExport, otName } from './export.js';
+import { buildExport, encodeWav, otName } from './export.js';
+import * as lib from './library.js';
 
 const $ = id => document.getElementById(id);
 const engine = new Engine();
@@ -66,7 +67,7 @@ async function freshProject(withDemo) {
   audioCache.clear();
   S.project = newProject([]);
   engine.project = S.project;
-  for (const k of factoryKit()) await addSample(k.name, [k.data], k.slices);
+  for (const k of factoryKit()) S.project.samples[await addSample(k.name, [k.data], k.slices)].lib = 'factory:' + k.name;
   if (withDemo) { demoGroove(S.project); S.project.name = 'OCTATRICK DEMO'; }
   Object.assign(S, { bank: 0, pattern: 0, track: 0, sel: null, scn: null, page: 0 });
   syncEngine();
@@ -468,7 +469,7 @@ function bind() {
 
   // page extras (machine, sample, slice, LFO setup, FX type, mute)
   $('pageExtra').addEventListener('click', e => {
-    if (e.target.closest('#pickSample')) openSamples(true);
+    if (e.target.closest('#pickSample')) openLibrary(true);
     if (e.target.closest('#sliceBtn')) {
       const t = trk();
       if (!t.sliceMode && !sliceCount(t)) toast('This sample has no slices yet — set them in SAMPLES');
@@ -500,12 +501,17 @@ function bind() {
 
 // ---------- sheets ----------
 function openSheet(title, html) {
+  if (onSheetClose) { const f = onSheetClose; onSheetClose = null; f(); }
   $('sheetTitle').textContent = title;
   $('sheetBody').innerHTML = html;
   $('sheet').classList.remove('hidden');
   return $('sheetBody');
 }
-function closeSheet() { $('sheet').classList.add('hidden'); $('sheetBody').innerHTML = ''; }
+let onSheetClose = null;
+function closeSheet() {
+  if (onSheetClose) { const f = onSheetClose; onSheetClose = null; f(); }
+  $('sheet').classList.add('hidden'); $('sheetBody').innerHTML = '';
+}
 
 let toastTimer;
 function toast(msg, ms = 2600) {
@@ -599,13 +605,15 @@ function openPatternSettings() {
 function openMenu() {
   openSheet('OCTATRICK', `<div class="menu">
     <button id="mExport">⇪ Export to Octatrack<small>Banks, parts, patterns, scenes, p-locks, samples + slices</small></button>
-    <button id="mSamples">◉ Samples<small>${S.project.samples.length} / 128 slots · import, record, slice</small></button>
+    <button id="mLibrary">♪ Sample library<small>All your samples, kept across projects · prelisten, import packs</small></button>
+    <button id="mSamples">◉ Project samples<small>${S.project.samples.length} / 128 slots · record, slice, loop</small></button>
     <button id="mNew">＋ New project<small>Start over with the factory kit</small></button>
     <button id="mDemo">♫ Load demo project</button>
     <button id="mHelp">? How it works</button>
   </div>`);
   $('mExport').onclick = openExport;
   $('mSamples').onclick = () => openSamples(false);
+  $('mLibrary').onclick = () => openLibrary(false);
   $('mNew').onclick = async () => {
     if (!confirm('Start a new project? The current one will be replaced (export it first if you want to keep it).')) return;
     engine.stop(); await freshProject(false); closeSheet(); renderAll();
@@ -624,6 +632,7 @@ function openHelp() {
     <p><b>Pages</b>: SRC (PTCH, STRT, LEN, RATE, RTRG, RTIM), AMP (ATK, HOLD, REL, VOL, BAL), LFO (3 LFOs with destination, wave, multiplier, trig mode), FX1/FX2 (filter, EQ, DJ EQ, phaser, flanger, chorus, spatializer, comb filter, compressor, lo-fi; FX2 also has delay and plate, spring and dark reverbs), MIX (level, mute).</p>
     <p><b>Steps</b>: tap = trig. <b>Hold a step</b> to edit it: sliders now set <b>parameter locks</b> (green), plus trig type (TRIG / LOCK TRIG), <b>condition</b>, <b>µTIME</b> (micro timing), trig <b>count</b> and <b>SLIDE</b>.</p>
     <p><b>Scenes</b>: pick scene A and B, then move the <b>crossfader</b>. Tap <b>SCN</b> to edit scene A (again for B): sliders then lock values into the scene (purple); MIX › LEVEL sets the scene volume (XLV).</p>
+    <p><b>Sample library</b> (☰ › Sample library, or the sample button on SRC): import files, folders or ZIP packs once; tap a sample to prelisten, <b>USE</b> to put it on the track.</p>
     <p><b>FILL</b>: hold while playing. Pattern settings (length, per-track mode, scale, swing): tap the length button.</p>
     <p><b>Export</b> writes a complete Octatrack project to a ZIP. Octatrick's sound engine is an approximation of the Octatrack, so effects sound similar, not identical.</p>
   </div>`);
@@ -636,6 +645,7 @@ function openSamples(assign) {
   const cur = lockMode ? (st && st.locks.slot !== undefined ? st.locks.slot : -1) : t.sample;
   const sliceOpts = [0, 2, 4, 8, 16, 32, 64];
   const body = openSheet(lockMode ? `SAMPLE LOCK · STEP ${S.sel + 1}` : assign ? `SAMPLE FOR T${S.track + 1}` : 'SAMPLES', `
+    <div class="tabs sheettabs"><button id="toLib">♪ LIBRARY</button><button class="on">◉ PROJECT ${S.project.samples.length}/128</button></div>
     <div class="row"><button id="sAdd">＋ Import audio</button><button id="sRec">● Record</button></div>
     <input type="file" id="sFile" accept="audio/*,.wav,.aif,.aiff,.mp3,.m4a,.flac,.ogg" multiple hidden>
     ${lockMode ? '<div class="row"><button id="sNoLock">No sample lock (use track sample)</button></div>' : ''}
@@ -646,10 +656,11 @@ function openSamples(assign) {
         <button data-act="play" aria-label="Preview">▶</button>
         <select data-act="slices" aria-label="Slices">${sliceOpts.map(n => `<option value="${n}" ${(s.slices || []).length === n ? 'selected' : ''}>${n ? n + ' sl' : 'no sl'}</option>`).join('')}${s.slices && s.slices.length && !sliceOpts.includes(s.slices.length) ? `<option selected>${s.slices.length} sl</option>` : ''}</select>
         <button data-act="loop" class="${s.looped ? 'key on' : ''}" aria-label="Loop">⟲</button>
-        ${assign ? '<button data-act="use">USE</button>' : '<button data-act="ren" aria-label="Rename">✎</button><button data-act="del" aria-label="Delete">🗑</button>'}
+        ${assign ? '<button data-act="use">USE</button>' : `${s.lib ? '' : '<button data-act="star" aria-label="Save to library">★</button>'}<button data-act="ren" aria-label="Rename">✎</button><button data-act="del" aria-label="Delete">🗑</button>`}
       </li>`).join('')}</ul>
     <p class="note">Samples are converted to 44.1 kHz. Slices are an equal grid (perfect for drum chains) and are exported as slice markers. ⟲ = loop the sample (slot loop setting).</p>`);
 
+  $('toLib').onclick = () => openLibrary(assign);
   $('sAdd').onclick = () => $('sFile').click();
   $('sFile').onchange = async e => {
     const files = [...e.target.files];
@@ -699,6 +710,11 @@ function openSamples(assign) {
     const s = S.project.samples[i];
     if (act === 'play') engine.previewSample(i);
     if (act === 'loop') { s.looped = !s.looped; save(); openSamples(assign); }
+    if (act === 'star') {
+      channelsFor(s.id).then(ch => lib.addDecoded(s.name, ch, encodeWav(ch).buffer))
+        .then(m => { s.lib = m.id; save(); toast(`"${s.name}" saved to the library (${m.folder})`); openSamples(assign); })
+        .catch(err => toast('Could not save: ' + err.message));
+    }
     if (act === 'use') { assignSample(i, lockMode); closeSheet(); renderAll(); }
     if (act === 'ren') {
       const v = prompt('Sample name', s.name);
@@ -717,6 +733,205 @@ function openSamples(assign) {
     forEachTrack(t => { if (t.sample === i) { t.sliceMode = s.slices.length > 0; setParam(t, 1, 0); } });
     save(); openSamples(assign); renderParams();
   });
+}
+
+// ---------- sample library ----------
+const LIB = { folder: 'All', q: '', sel: null, auto: true, loop: false, previewer: null };
+const LIB_MAX_ROWS = 250;
+
+function previewer() {
+  if (!LIB.previewer) LIB.previewer = new lib.Previewer(engine.ensure(), engine.master);
+  return LIB.previewer;
+}
+
+const waveSvg = (peaks, cls = 'wave') => {
+  const n = peaks.length, h = 24;
+  let d = '';
+  peaks.forEach((v, i) => { const y = Math.max(0.5, v * h / 2); d += `M${i * 2 + 1} ${h / 2 - y}V${h / 2 + y}`; });
+  return `<svg class="${cls}" viewBox="0 0 ${n * 2} ${h}" preserveAspectRatio="none"><path d="${d}"/></svg>`;
+};
+const fmtDur = s => (s >= 60 ? `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}` : `${s.toFixed(s < 10 ? 2 : 1)} s`);
+const fmtMB = b => (b / 1048576 >= 1024 ? `${(b / 1073741824).toFixed(1)} GB` : `${(b / 1048576).toFixed(0)} MB`);
+
+async function openLibrary(assign) {
+  const lockMode = assign && S.sel !== null;
+  const title = lockMode ? `SAMPLE LOCK · STEP ${S.sel + 1}` : assign ? `SAMPLE FOR T${S.track + 1}` : 'SAMPLE LIBRARY';
+  let items = await lib.list();
+  const dirSupported = 'webkitdirectory' in document.createElement('input');
+  const body = openSheet(title, `
+    <div class="tabs sheettabs"><button class="on">♪ LIBRARY</button><button id="toProj">◉ PROJECT ${S.project.samples.length}/128</button></div>
+    <div class="row libimport">
+      <button id="libAdd">＋ Files / ZIP</button>
+      ${dirSupported ? '<button id="libDir">＋ Folder</button>' : ''}
+    </div>
+    <input type="search" id="libQ" class="libq" placeholder="Search ${items.length} samples…" value="${esc(LIB.q)}" autocomplete="off">
+    <div class="chips" id="libFolders"></div>
+    <div class="libprev" id="libPrev"></div>
+    <ul class="samples lib" id="libList"></ul>
+    <input type="file" id="libFile" accept="audio/*,.wav,.aif,.aiff,.mp3,.m4a,.flac,.ogg,.zip,application/zip" multiple hidden>
+    ${dirSupported ? '<input type="file" id="libDirIn" webkitdirectory multiple hidden>' : ''}
+    <p class="note" id="libNote">Tap a sample to hear it. Import once — the library stays on this phone for every project.
+    ZIP sample packs are unpacked into their own folder. <span id="libUsage"></span></p>`);
+
+  const inProject = id => S.project.samples.findIndex(s => s.lib === id);
+  const visible = () => {
+    const q = LIB.q.trim().toLowerCase();
+    return items.filter(m => (LIB.folder === 'All' || m.folder === LIB.folder)
+      && (!q || `${m.name} ${m.folder} ${m.path}`.toLowerCase().includes(q)));
+  };
+
+  function renderFolders() {
+    const fs = lib.folders(items);
+    if (LIB.folder !== 'All' && !fs.includes(LIB.folder)) LIB.folder = 'All';
+    $('libFolders').innerHTML = ['All', ...fs].map(f => {
+      const n = f === 'All' ? items.length : items.filter(m => m.folder === f).length;
+      return `<button data-f="${esc(f)}" class="${f === LIB.folder ? 'on' : ''}">${esc(f)} <small>${n}</small></button>`;
+    }).join('');
+  }
+
+  function renderList() {
+    const v = visible();
+    const rows = v.slice(0, LIB_MAX_ROWS);
+    $('libList').innerHTML = rows.map(m => {
+      const slot = inProject(m.id);
+      return `<li data-id="${esc(m.id)}" class="${m.id === LIB.sel ? 'cur' : ''}">
+        ${waveSvg(m.peaks || [])}
+        <span class="nm">${esc(m.name)}<small>${esc(m.folder)}${m.path ? ' / ' + esc(m.path) : ''} · ${fmtDur(m.dur || 0)}${m.ch === 2 ? ' · st' : ''}${slot >= 0 ? ` · <b class="inproj">slot ${slot + 1}</b>` : ''}</small></span>
+        <button data-act="use" class="${assign ? 'key accent' : ''}">${assign ? 'USE' : slot >= 0 ? '✓' : '＋'}</button>
+      </li>`;
+    }).join('') || `<li class="empty">${items.length ? 'No samples match.' : 'No samples yet.'}</li>`;
+    if (v.length > rows.length) $('libList').insertAdjacentHTML('beforeend', `<li class="empty">Showing ${rows.length} of ${v.length} — search to narrow down.</li>`);
+  }
+
+  function renderPreview() {
+    const m = items.find(x => x.id === LIB.sel);
+    const pv = previewer();
+    const playing = m && pv.id === m.id;
+    $('libPrev').innerHTML = `
+      <div class="pvwave">${m ? waveSvg(m.peaks || [], 'wave big') : '<span class="note">Tap a sample below to prelisten</span>'}<i id="pvHead"></i></div>
+      <div class="pvbar">
+        <button id="pvPlay" class="key ${playing ? 'on' : ''}" ${m ? '' : 'disabled'}>${playing ? '■' : '▶'}</button>
+        <button id="pvLoop" class="key ${LIB.loop ? 'on' : ''}" aria-label="Loop preview">⟲</button>
+        <button id="pvAuto" class="key ${LIB.auto ? 'on' : ''}">AUTO</button>
+        <span class="pvname">${m ? esc(m.name) : ''}</span>
+        ${m && !m.factory ? '<button id="pvRen" aria-label="Rename">✎</button><button id="pvMove" aria-label="Move to folder">⇄</button><button id="pvDel" aria-label="Delete from library">🗑</button>' : ''}
+      </div>`;
+  }
+
+  async function play(m) {
+    try {
+      const buf = await lib.previewBuffer(engine.ensure(), m);
+      if (LIB.sel === m.id) { previewer().play(m.id, buf, LIB.loop); renderPreview(); }
+    } catch (err) { toast('Cannot play: ' + err.message); }
+  }
+
+  async function use(m) {
+    try {
+      let i = inProject(m.id);
+      if (i < 0) {
+        toast(`Adding ${m.name}…`, 10000);
+        const { channels, slices } = await lib.channels44k(engine.ensure(), m);
+        i = await addSample(m.name, channels, slices);
+        S.project.samples[i].lib = m.id;
+        save();
+      }
+      if (assign) {
+        assignSample(i, lockMode);
+        toast(`${lockMode ? `Step ${S.sel + 1} locked to` : `T${S.track + 1} ←`} ${m.name} (slot ${i + 1})`);
+        closeSheet(); renderAll();
+      } else {
+        toast(`${m.name} is in project slot ${i + 1}`);
+        renderList();
+      }
+    } catch (err) { toast(err.message); }
+  }
+
+  // playhead animation while the sheet is open
+  let raf = 0;
+  const tick = () => {
+    const h = $('pvHead');
+    if (!h) return;
+    const pv = previewer();
+    const pos = pv.position();
+    h.style.display = pos < 0 ? 'none' : 'block';
+    if (pos >= 0) h.style.left = `${pos * 100}%`;
+    if (pos < 0 && $('pvPlay') && $('pvPlay').classList.contains('on')) renderPreview();
+    raf = requestAnimationFrame(tick);
+  };
+  raf = requestAnimationFrame(tick);
+  onSheetClose = () => { cancelAnimationFrame(raf); if (LIB.previewer) LIB.previewer.stop(); };
+
+  renderFolders(); renderList(); renderPreview();
+  lib.usage().then(u => { if (u && $('libUsage')) $('libUsage').textContent = `Storage: ${fmtMB(u.used)} used of ${fmtMB(u.quota)}.`; });
+
+  $('toProj').onclick = () => openSamples(assign);
+  $('libQ').addEventListener('input', e => { LIB.q = e.target.value; renderList(); });
+  $('libFolders').addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    LIB.folder = b.dataset.f;
+    renderFolders(); renderList();
+  });
+  $('libList').addEventListener('click', e => {
+    const li = e.target.closest('li[data-id]');
+    if (!li) return;
+    const m = items.find(x => x.id === li.dataset.id);
+    if (e.target.closest('[data-act="use"]')) { use(m); return; }
+    const same = LIB.sel === m.id;
+    LIB.sel = m.id;
+    body.querySelectorAll('#libList li.cur').forEach(x => x.classList.remove('cur'));
+    li.classList.add('cur');
+    if (same && previewer().id === m.id) { previewer().stop(); renderPreview(); return; }
+    if (LIB.auto || same) play(m); else { previewer().stop(); renderPreview(); }
+  });
+  $('libPrev').addEventListener('click', async e => {
+    const id = e.target.id;
+    const m = items.find(x => x.id === LIB.sel);
+    if (id === 'pvPlay' && m) { if (previewer().id === m.id) { previewer().stop(); renderPreview(); } else play(m); }
+    if (id === 'pvLoop') { LIB.loop = !LIB.loop; previewer().setLoop(LIB.loop); renderPreview(); }
+    if (id === 'pvAuto') { LIB.auto = !LIB.auto; renderPreview(); }
+    if (!m || m.factory) return;
+    if (id === 'pvRen') {
+      const v = prompt('Sample name', m.name);
+      if (v && v.trim()) { await lib.rename(m, v.trim().slice(0, 60)); renderList(); renderPreview(); }
+    }
+    if (id === 'pvMove') {
+      const v = prompt(`Move to folder (existing: ${lib.folders(items).filter(f => f !== 'Factory').join(', ')})`, m.folder);
+      if (v && v.trim() && v.trim() !== 'Factory') { await lib.move(m, v.trim().slice(0, 40)); items = await lib.list(); renderFolders(); renderList(); }
+    }
+    if (id === 'pvDel') {
+      if (!confirm(`Delete "${m.name}" from the library? (Projects that already use it keep their copy.)`)) return;
+      previewer().stop();
+      await lib.remove(m);
+      items = await lib.list();
+      LIB.sel = null;
+      renderFolders(); renderList(); renderPreview();
+    }
+  });
+
+  const runImport = async (files, fallback) => {
+    if (!files.length) return;
+    try {
+      const res = await lib.importFiles(engine.ensure(), files, fallback, (d, n, name) => {
+        if (d < n) toast(`Importing ${d + 1}/${n} · ${name.replace(/^.*\//, '')}`, 60000);
+      });
+      items = await lib.list();
+      if (!$('libList')) return;
+      $('libQ').placeholder = `Search ${items.length} samples…`;
+      renderFolders(); renderList();
+      const parts = [`${res.added} added`];
+      if (res.skipped) parts.push(`${res.skipped} already in library`);
+      if (res.failed.length) parts.push(`${res.failed.length} could not be read`);
+      toast((res.full ? 'Phone storage is full. ' : '') + parts.join(' · '), 5000);
+      lib.usage().then(u => { if (u && $('libUsage')) $('libUsage').textContent = `Storage: ${fmtMB(u.used)} used of ${fmtMB(u.quota)}.`; });
+    } catch (err) { toast('Import failed: ' + err.message); }
+  };
+  $('libAdd').onclick = () => $('libFile').click();
+  $('libFile').onchange = e => runImport([...e.target.files], 'Imported');
+  if (dirSupported) {
+    $('libDir').onclick = () => $('libDirIn').click();
+    $('libDirIn').onchange = e => runImport([...e.target.files], 'Imported');
+  }
 }
 
 function forEachTrack(fn) {

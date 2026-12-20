@@ -69,6 +69,72 @@ export const LFO_TRIGS = ['FREE', 'TRIG', 'HOLD', 'ONE', 'ONE2', 'HALF', 'HALF2'
 const AMP_PARAMS = [P('ATK', 0), P('HOLD', 127, v => (v === 127 ? 'NOTE' : raw(v))), P('REL', 127, v => (v === 127 ? 'INF' : raw(v))), P('VOL', 64, bip), P('BAL', 64, v => (v === 64 ? 'C' : v < 64 ? `L${64 - v}` : `R${v - 64}`)), null];
 const LFO_PARAMS = [P('SPD1', 32), P('SPD2', 32), P('SPD3', 32), P('DEP1', 0), P('DEP2', 0), P('DEP3', 0)];
 
+// ---------- setup pages (double-tap a page) — values as stored in the part file ----------
+// opts: list of labels (value = index); range: 0..range numeric
+export const SRC_SETUP = [
+  { k: 'loop', l: 'LOOP', opts: ['OFF', 'ON', 'PIPO'], d: 1, help: 'ON follows the sample\'s loop setting (audio editor); PIPO = ping-pong' },
+  { k: 'sliceMode', l: 'SLIC', opts: ['OFF', 'ON'], d: 0, help: 'ON: STRT selects a slice' },
+  { k: 'lenMode', l: 'LEN', opts: ['OFF', 'TIME'], d: 0, help: 'TIME: LEN shortens the sample' },
+  { k: 'rateMode', l: 'RATE', opts: ['PTCH', 'TSTR'], d: 0, help: 'What RATE changes: pitch+speed, or tempo only (timestretch)' },
+  { k: 'tstr', l: 'TSTR', opts: ['OFF', 'AUTO', 'NORM', 'BEAT'], d: 1, help: 'Timestretch to the project tempo. AUTO uses the sample\'s setting' },
+  { k: 'tsns', l: 'TSNS', range: 127, d: 64, help: 'Timestretch transient sensitivity' },
+];
+export const PICKUP_SETUP = SRC_SETUP.filter(x => x.k === 'tstr' || x.k === 'tsns');
+export const AMP_SETUP = [
+  { l: 'AMP', opts: ['LIN', 'ANLG'], d: 1, help: 'Envelope curve: linear or analog (exponential)' },
+  { l: 'SYNC', opts: ['OFF', 'ON'], d: 1, help: 'ON: HOLD follows the tempo' },
+  { l: 'ATCK', opts: ['OFF', 'ON'], d: 0 },
+  { l: 'FX1', opts: ['OFF', 'ON'], d: 0, help: 'Reset FX1 envelope on trig' },
+  { l: 'FX2', opts: ['OFF', 'ON'], d: 0, help: 'Reset FX2 envelope on trig' },
+];
+const OO = ['OFF', 'ON'];
+// FX setup page labels per effect (index → descriptor); missing = not used
+export const FX_SETUP = {
+  4: [{ l: 'HP', range: 127 }, { l: 'LP', range: 127 }, { l: 'ENV', range: 127 }, { l: 'HOLD', range: 127 }, { l: 'Q', range: 127 }, { l: 'DIST', range: 127 }],
+  12: [{ l: 'TYP1', opts: ['LOW SHELF', 'BELL', 'HI SHELF', 'HP', 'LP'] }, null, null, { l: 'TYP2', opts: ['LOW SHELF', 'BELL', 'HI SHELF', 'HP', 'LP'] }, null, null],
+  16: [null, { l: 'NUM', opts: ['1', '2', '3', '4', '5', '6', '7', '8'] }, null, null, null, null],
+  18: [{ l: 'TAPS', opts: ['2', '4', '6', '8'] }, null, null, { l: 'FBLP', range: 127 }, null, null],
+  5: [{ l: 'PHSE', opts: OO }, { l: 'M/S', range: 7 }, { l: 'MG', range: 127 }, null, { l: 'SG', range: 127 }, { l: 'MIX', range: 127 }],
+  24: [{ l: 'RMS', opts: OO }, { l: 'SYNC', opts: OO }, { l: 'MIX', range: 127 }, null, null, null],
+  8: [{ l: 'X', opts: OO }, { l: 'TAPE', opts: OO }, { l: 'DIR', range: 127 }, { l: 'SYNC', opts: OO }, { l: 'LOCK', opts: OO }, { l: 'PASS', opts: OO }],
+  20: [null, { l: 'MIX', range: 127 }, null, null, null, null],
+  21: [null, { l: 'MIX', range: 127 }, null, null, null, null],
+  22: [null, { l: 'MIX', range: 127 }, null, null, null, null],
+};
+
+// ---------- sample attributes (audio editor) — written to the .ot file and project slots ----------
+export const LOOP_MODES = ['OFF', 'NORMAL', 'PIPO'];                 // stored 0,1,2
+export const TSTR_MODES = [[0, 'OFF'], [2, 'NORMAL'], [3, 'BEAT']];   // stored ids
+export const QUANT_MODES = [[255, 'DIRECT'], [0, 'PATTERN'], [1, '1'], [2, '2'], [3, '3'], [4, '4'], [5, '6'], [6, '8'],
+  [7, '12'], [8, '16'], [9, '24'], [10, '32'], [11, '48'], [12, '64'], [13, '96'], [14, '128'], [15, '192'], [16, '256']];
+
+// Octatrack-style guess of a sample's original tempo: the length is assumed to be a power-of-two
+// number of bars; pick the tempo closest to 120 BPM in 80..160.
+export function guessBpm(frames) {
+  const sec = frames / 44100;
+  let best = 120, bestD = Infinity;
+  for (let bars = 1 / 16; bars <= 256; bars *= 2) {
+    const bpm = (bars * 4 * 60) / sec;
+    if (bpm >= 80 && bpm < 160 && Math.abs(bpm - 120) < bestD) { best = bpm; bestD = Math.abs(bpm - 120); }
+  }
+  return Math.round(best * 100) / 100;
+}
+
+// Fill in missing attributes on a project sample (older projects, new imports)
+export function normalizeSample(s) {
+  if (!Array.isArray(s.trim)) s.trim = [0, s.frames];
+  s.trim[1] = Math.min(s.trim[1], s.frames);
+  if (s.loopMode === undefined) s.loopMode = s.looped ? 1 : 0;
+  delete s.looped;
+  if (s.loopPt === undefined) s.loopPt = s.trim[0];
+  if (s.tstr === undefined) s.tstr = s.loopMode ? 2 : 0;
+  if (s.quant === undefined) s.quant = 255;
+  if (s.gain === undefined) s.gain = 48;
+  if (!s.bpm) s.bpm = guessBpm(s.trim[1] - s.trim[0]);
+  if (!s.slices) s.slices = [];
+  return s;
+}
+
 // ---------- tracks ----------
 export function newTrack(sample) {
   return {
@@ -76,6 +142,11 @@ export function newTrack(sample) {
     sample,             // sample pool index (= Flex/Static slot number - 1), -1 = none
     sliceMode: false,
     lenMode: 0,         // SRC setup LEN: 0 OFF, 1 TIME
+    loop: 1,            // SRC setup LOOP: 0 OFF, 1 ON (follow sample), 2 PIPO
+    rateMode: 0,        // SRC setup RATE: 0 PTCH, 1 TSTR
+    tstr: 1,            // SRC setup TSTR: 0 OFF, 1 AUTO, 2 NORM, 3 BEAT
+    tsns: 64,
+    ampSetup: AMP_SETUP.map(x => x.d),
     mp: Object.fromEntries(MACHINE_KEYS.map(k => [k, machineDefaults(k)])),
     v: [...LFO_PARAMS.map(p => p.d), ...AMP_PARAMS.map(p => (p ? p.d : 127)), ...fxDefaults(4), ...fxDefaults(8)],
     fx1: 4,
@@ -212,8 +283,19 @@ export function demoGroove(p) {
 // ---------- v1 → v2 migration ----------
 const V1_LOCK = { ptch: 0, strt: 1, vol: 15, bal: 16, hp: 18, lp: 19, reso: 20 };
 export function migrate(p) {
-  if (!p || p.version === 2) return p;
-  if (p.version !== 1) return null;
+  if (p && p.version === 1) p = migrateV1(p);
+  if (!p || p.version !== 2) return null;
+  // fill fields added after v2 shipped (setup pages, sample attributes)
+  const def = newTrack(-1);
+  for (const b of p.banks) if (b) for (const part of b.parts) for (const t of part.tracks) {
+    for (const k of ['loop', 'rateMode', 'tstr', 'tsns']) if (t[k] === undefined) t[k] = def[k];
+    if (!t.ampSetup) t.ampSetup = [...def.ampSetup];
+  }
+  p.samples.forEach(normalizeSample);
+  return p;
+}
+
+function migrateV1(p) {
   const bank = newBank();
   bank.parts[0].tracks = p.tracks.map(o => {
     const t = newTrack(o.sample);

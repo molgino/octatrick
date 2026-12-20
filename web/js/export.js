@@ -108,8 +108,14 @@ export async function buildExport(project, loadChannels) {
       slot: i + 1,
       path: `../AUDIO/${dir}/${base}.wav`,
       frames: channels[0].length,
-      slices: s.slices || [],
-      looped: !!s.looped,
+      slices: (s.slices || []).map(sl => sl.map(Math.round)),
+      trim: s.trim ? s.trim.map(Math.round) : null,
+      loop_pt: s.loopPt !== undefined ? Math.round(s.loopPt) : null,
+      loop_mode: s.loopMode || 0,
+      tstr: s.tstr || 0,
+      quant: s.quant ?? 255,
+      gain: s.gain ?? 48,
+      bpm: s.bpm || null,
     });
   }
 
@@ -128,6 +134,8 @@ export async function buildExport(project, loadChannels) {
           slot: Math.max(0, Math.min(127, t.sample < 0 ? 0 : t.sample)),
           slice: !!t.sliceMode,
           len_mode: t.lenMode || 0,
+          loop_setup: t.loop ?? 1, rate_setup: t.rateMode || 0, tstr: t.tstr ?? 1, tsns: t.tsns ?? 64,
+          amp_setup: t.ampSetup || [1, 1, 0, 0, 0],
           flex: t.mp.flex, static_m: t.mp.static, thru: t.mp.thru, pickup: t.mp.pickup,
           v: t.v,
           fx1: t.fx1, fx2: t.fx2, fx1_setup: t.fx1Setup, fx2_setup: t.fx2Setup,

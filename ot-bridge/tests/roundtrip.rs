@@ -12,6 +12,8 @@ fn track(machine: u8, slot: u8) -> TrackIn {
         v, fx1: if slot == 2 { 28 } else { 4 }, fx2: if slot == 3 { 22 } else { 8 },
         fx1_setup: [0, 0, 1, 0, 3, 0], fx2_setup: [0, 1, 127, 1, 0, 0],
         lfo_pmtr: [19, 0, 24], lfo_wave: [1, 0, 6], lfo_mult: [2, 0, 0], lfo_trig: [1, 0, 0], level: 108,
+        loop_setup: if slot == 2 { 2 } else { 1 }, rate_setup: u8::from(slot == 2), tstr: if slot == 2 { 3 } else { 1 }, tsns: 64,
+        amp_setup: if slot == 2 { [0, 0, 1, 1, 0] } else { [1, 1, 0, 0, 0] },
     }
 }
 
@@ -33,8 +35,11 @@ fn demo() -> ProjectIn {
         name: "My Song!".into(),
         bpm: 128.0,
         slots: vec![
-            SlotIn { slot: 1, path: "../AUDIO/MY_SONG_/kick.wav".into(), frames: 22050, slices: vec![], looped: false },
-            SlotIn { slot: 2, path: "../AUDIO/MY_SONG_/chain.wav".into(), frames: 44100, slices: vec![[0, 11025], [11025, 22050], [22050, 44100]], looped: false },
+            SlotIn { slot: 1, path: "../AUDIO/MY_SONG_/kick.wav".into(), frames: 22050, slices: vec![], trim: None, loop_pt: None,
+                loop_mode: 0, tstr: 0, quant: 255, gain: 48, bpm: None },
+            SlotIn { slot: 2, path: "../AUDIO/MY_SONG_/chain.wav".into(), frames: 44100,
+                slices: vec![vec![0, 11025], vec![11025, 22050, 15000], vec![22050, 44100], vec![500, 400]],
+                trim: Some([100, 40000]), loop_pt: Some(20000), loop_mode: 2, tstr: 3, quant: 8, gain: 60, bpm: Some(95.5) },
         ],
         banks: vec![BankIn {
             index: 2, // bank C
@@ -88,8 +93,22 @@ fn files_parse_back_and_checksums_are_valid() {
     assert_eq!(mk.flex_slots[1].slice_count, 3);
     assert_eq!(mk.static_slots[1].slice_count, 3);
 
+    // audio editor data: trim, loop point, slices (invalid one dropped), slice loop point
+    let m = &mk.flex_slots[1];
+    assert_eq!((m.trim_offset, m.trim_end, m.loop_point), (100, 40000, 20000));
+    assert_eq!(m.slices[1].loop_start, 15000);
+    assert_eq!(m.slices[0].loop_start, 0xFFFF_FFFF);
+    assert_eq!(mk.flex_slots[0].trim_end, 22050);
+
     let ot = SampleSettingsFile::from_bytes(&get("AUDIO/MY_SONG_/chain.ot")).unwrap();
     assert!(ot.check_integrity().unwrap());
+    assert_eq!((ot.trim_start, ot.trim_end, ot.loop_start), (100, 40000, 20000));
+    assert_eq!((ot.loop_mode, ot.stretch, ot.quantization, ot.gain, ot.tempo), (2, 3, 8, 60, (95.5f32 * 24.0).round() as u32));
+    assert_eq!(ot.slices_len, 3);
+    let attrs = proj.slots.flex_slots[1].as_ref().unwrap();
+    assert_eq!((attrs.gain, attrs.bpm), (60, (95.5f32 * 24.0).round() as u16));
+    let kick = SampleSettingsFile::from_bytes(&get("AUDIO/MY_SONG_/kick.ot")).unwrap();
+    assert_eq!((kick.loop_mode, kick.stretch, kick.quantization, kick.gain, kick.tempo), (0, 0, 255, 48, 128 * 24));
 
     // bank C written, others blank
     let blank = BankFile::default().to_bytes().unwrap();
@@ -107,6 +126,12 @@ fn files_parse_back_and_checksums_are_valid() {
     assert_eq!(part.audio_track_params_setup[0].lfo_setup_1.lfo3_wave, 6);
     assert_eq!(part.audio_track_params_setup[0].lfo_setup_2.lfo1_mult, 2);
     assert_eq!(part.audio_track_machine_setup[1].flex_machine.slic, 1);
+    // SRC / AMP setup pages (track 2 uses slot 2 in the fixture? check by fixture index below)
+    let fs = part.audio_track_machine_setup.iter().map(|m| (m.flex_machine.xloop, m.flex_machine.rate, m.flex_machine.tstr)).collect::<Vec<_>>();
+    assert!(fs.contains(&(2, 1, 3)), "{fs:?}");
+    assert!(fs.contains(&(1, 0, 1)));
+    let amps = part.audio_track_params_setup.iter().map(|s| (s.amp.amp, s.amp.sync, s.amp.atck, s.amp.fx1)).collect::<Vec<_>>();
+    assert!(amps.contains(&(0, 0, 1, 1)) && amps.contains(&(1, 1, 0, 0)), "{amps:?}");
     assert_eq!(part.scenes[8][0].fx1.param_2, 40);
     assert_eq!(part.scenes[8][0].fx2.param_6, 100);
     assert_eq!(part.scenes[8][0].amp.vol, 255);

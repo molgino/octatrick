@@ -14,6 +14,8 @@ fn track(machine: u8, slot: u8) -> TrackIn {
         lfo_pmtr: [19, 0, 24], lfo_wave: [1, 0, 6], lfo_mult: [2, 0, 0], lfo_trig: [1, 0, 0], level: 108,
         loop_setup: if slot == 2 { 2 } else { 1 }, rate_setup: u8::from(slot == 2), tstr: if slot == 2 { 3 } else { 1 }, tsns: 64,
         amp_setup: if slot == 2 { [0, 0, 1, 1, 0] } else { [1, 1, 0, 0, 0] },
+        rec_src: if slot == 2 { [0, 0, 16, 2, 9, 0] } else { [1, 1, 64, 0, 0, 1] },
+        rec_proc: if slot == 2 { [2, 4, 0, 0, 255, 0] } else { [0, 0, 0, 255, 255, 0] },
     }
 }
 
@@ -45,7 +47,7 @@ fn demo() -> ProjectIn {
             index: 2, // bank C
             parts: vec![
                 PartIn { tracks: (0..8).map(|t| track(if t == 4 { 2 } else if t == 5 { 3 } else if t == 6 { 0 } else { 1 }, t)).collect(), scenes, scene_a: 0, scene_b: 8 },
-                PartIn { tracks: (0..8).map(|t| track(1, t)).collect(), scenes: vec![], scene_a: 0, scene_b: 8 },
+                PartIn { tracks: (0..8).map(|t| track(1, if t == 7 { 130 } else { t })).collect(), scenes: vec![], scene_a: 0, scene_b: 8 },
             ],
             patterns: vec![
                 PatternIn { length: 32, part: 0, scale_mode: 0, scale: 2, swing: 12, tracks: vec![
@@ -132,6 +134,15 @@ fn files_parse_back_and_checksums_are_valid() {
     assert!(fs.contains(&(1, 0, 1)));
     let amps = part.audio_track_params_setup.iter().map(|s| (s.amp.amp, s.amp.sync, s.amp.atck, s.amp.fx1)).collect::<Vec<_>>();
     assert!(amps.contains(&(0, 0, 1, 1)) && amps.contains(&(1, 1, 0, 0)), "{amps:?}");
+    // recorder setup (track 3 uses slot 2 in the fixture)
+    let r = &part.recorder_setup[2];
+    assert_eq!((r.src.in_ab, r.src.in_cd, r.src.rlen, r.src.trig, r.src.src3, r.src.xloop), (0, 0, 16, 2, 9, 0));
+    assert_eq!((r.proc.fin, r.proc.fout, r.proc.qrec, r.proc.qpl), (2, 4, 0, 255));
+    let r0 = &part.recorder_setup[0];
+    assert_eq!((r0.src.in_ab, r0.src.rlen, r0.src.xloop, r0.proc.qrec), (1, 64, 1, 255));
+    // part 2, track 8 plays recorder buffer R3 (flex slot id 130); static falls back to slot 1
+    let p2 = &bank.parts_unsaved[1];
+    assert_eq!((p2.audio_track_machine_slots[7].flex_slot_id, p2.audio_track_machine_slots[7].static_slot_id), (130, 0));
     assert_eq!(part.scenes[8][0].fx1.param_2, 40);
     assert_eq!(part.scenes[8][0].fx2.param_6, 100);
     assert_eq!(part.scenes[8][0].amp.vol, 255);

@@ -45,6 +45,12 @@ runs full-screen and offline. Everything is saved on the phone automatically.
   **prelisten** with one tap
   (waveform, playhead, loop, auto-play). **USE** puts a sample on the track (or a sample lock) and
   copies it into a project slot. ★ saves a project sample (such as a mic recording) into the library
+- **Track recorders** like the Octatrack's: each track has a recorder buffer (R1–R8) on the **REC** page.
+  Record the mic (INPUT), any track's output or the MAIN mix (**resampling**), by hand (● REC, or hold
+  in TRIG HOLD mode) or with **recorder trigs** (select a step, tap ● REC in the step bar). RLEN, TRIG,
+  LOOP, QREC (start on the step grid while playing), QPL, FIN and FOUT are on REC SETUP (tap REC again).
+  **USE** plays the buffer on the track (or as a sample lock); **SAVE** copies it into the project pool
+  and the library's *Recordings* folder
 - **Export to Octatrack**: one ZIP with everything the Octatrack needs
 
 ## Exporting to the Octatrack
@@ -97,11 +103,16 @@ card backup.
   setup page, and some reverb / spatializer setup labels. SRC setup LOOP ON is treated as "follow the
   sample's loop setting". Only the AMP envelope type changes Octatrick's preview; the others are exported.
 - **Timestretch** in the preview is a simple granular algorithm, so it sounds rougher than the Octatrack's.
+- **Recorders**: the recording setup is exported per track. The source encoding (INAB / INCD / SRC3:
+  T1–T8 = 1–8, MAIN = 9) and the FIN / FOUT / QREC values are my reading of the format. The Octatrack
+  does not store recorder buffers in a project, so buffers that a track or sample lock uses are exported
+  as normal sample slots after your samples. **Recorder trigs are not exported** (their storage format
+  is unknown) — place them again on the device.
 
 ### Not supported yet
 
 Arranger, MIDI tracks, the master track (T8 as master), custom LFO designer waveforms, per-slice
-loop points in the editor (exported if present), recorder buffers / Pickup playback in the app, and project-level settings
+loop points in the editor (exported if present), Pickup playback in the app, and project-level settings
 (MIDI, memory, mixer).
 
 ## Running it

@@ -2,7 +2,7 @@
 // 8 tracks, each: machine (Flex/Static sample voice, Thru input, Neighbor) → AMP envelope →
 // FX1 → FX2 → BAL → level. Parameters resolve like on the device:
 //   part value → p-lock (per trig, optional slide) → scene A/B crossfade → + 3 LFOs.
-import { COND_BY_ID, SCALES, TRACKS, getParam } from './model.js';
+import { COND_BY_ID, SCALES, TRACKS, getParam, sampleAt, REC_BASE, QUANT_MODES } from './model.js';
 import { createFx } from './fx.js';
 import { stretchChannels } from './stretch.js';
 
@@ -53,13 +53,67 @@ export class Engine {
       this.workletReady = this.ctx.audioWorklet
         ? this.ctx.audioWorklet.addModule(new URL('./lofi-worklet.js', import.meta.url)).catch(() => {})
         : Promise.resolve();
+      this.recReady = this.ctx.audioWorklet
+        ? this.ctx.audioWorklet.addModule(new URL('./rec-worklet.js', import.meta.url)).then(() => true, () => false)
+        : Promise.resolve(false);
+      this.recSink = this.ctx.createGain();
+      this.recSink.gain.value = 0;
+      this.recSink.connect(this.ctx.destination);
       this.chains = Array.from({ length: TRACKS }, () => this.makeChain());
       this.routeSig = '';
       this.startTime = this.ctx.currentTime;
       this.controlTimer = setInterval(() => this.control(), CONTROL_MS);
+      // iOS: play through the ringer/silent switch like a music app
+      try { if (navigator.audioSession && !this.mic) navigator.audioSession.type = 'playback'; } catch (e) { /* */ }
     }
-    if (this.ctx.state === 'suspended') this.ctx.resume();
+    if (this.ctx.state !== 'running' && this.ctx.state !== 'closed') this.ctx.resume().catch(() => {});
     return this.ctx;
+  }
+
+  // ---------- iOS audio recovery ----------
+  // Safari can leave the AudioContext 'interrupted', or 'running' with a frozen clock, after the
+  // app was in the background. wake() runs on every tap: it resumes the context and, if that
+  // did not work, rebuilds it (inside the tap, so iOS allows the new context to start).
+  wake() {
+    if (!this.ctx) { this.ensure(); return; }
+    if (this.dead || this.ctx.state === 'closed') { this.rebuild(); return; }
+    if (this.ctx.state !== 'running') {
+      const t = this.ctx.currentTime;
+      this.ctx.resume().catch(() => {});
+      clearTimeout(this.wakeTimer);
+      this.wakeTimer = setTimeout(() => {
+        if (this.ctx.state !== 'running' || this.ctx.currentTime === t) this.dead = true;
+      }, 500);
+    }
+  }
+
+  // called when the app becomes visible again: check that the audio clock is moving
+  checkAlive() {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    if (this.ctx.state === 'running') {
+      setTimeout(() => { if (this.ctx && this.ctx.currentTime === t) this.dead = true; }, 400);
+    } else {
+      this.ctx.resume().catch(() => {});
+      setTimeout(() => { if (this.ctx && this.ctx.state !== 'running') this.dead = true; }, 400);
+    }
+  }
+
+  rebuild() {
+    if (this.playing) this.stop();
+    clearInterval(this.controlTimer);
+    clearTimeout(this.wakeTimer);
+    const old = this.ctx;
+    this.ctx = null;
+    this.dead = false;
+    this.recs = null;
+    if (this.mic) { try { this.mic.mediaStream.getTracks().forEach(t => t.stop()); } catch (e) { /* */ } }
+    this.mic = null;
+    this.pv = null;
+    this.st.forEach(s => { s.voice = null; });
+    try { old.close(); } catch (e) { /* */ }
+    this.ensure(); // AudioBuffers are not tied to a context, so samples survive
+    if (this.onRebuild) this.onRebuild();
   }
 
   makeChain() {
@@ -119,6 +173,7 @@ export class Engine {
     if (this.mic) return true;
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
     this.mic = this.ctx.createMediaStreamSource(stream);
+    try { if (navigator.audioSession) navigator.audioSession.type = 'play-and-record'; } catch (e) { /* */ }
     this.routeSig = '';
     return true;
   }
@@ -259,6 +314,119 @@ export class Engine {
       if (tracks[t].machine === 'thru' && this.mic) this.mic.connect(c.gate);
       if (tracks[t].machine !== 'thru' && tracks[t].machine !== 'neighbor') { c.gate.gain.value = 0; c.gateOpen = false; }
     }
+    this.recRewire();
+  }
+
+  // ---------- track recorders (R1–R8) ----------
+  // Each track has a recorder that taps INPUT (mic), a track's output (T1–T8) or MAIN.
+  // Recording is sample-accurate in an AudioWorklet; the result goes to onRecorded(n, channels44k).
+  recSourceNode(src) {
+    if (src === 'in') return this.mic || null;
+    if (src === 'main') return this.master;
+    return this.chains[src] ? this.chains[src].level : null;
+  }
+
+  recRewire() {
+    if (!this.recs) return;
+    this.recs.forEach((r, n) => { if (r) { r.src = undefined; this.recConnect(n); } });
+  }
+
+  recConnect(n) {
+    const r = this.recs[n];
+    const want = this.track(n).rec.src;
+    if (r.src === want && r.srcNode) return;
+    if (r.srcNode) { try { r.srcNode.disconnect(r.node); } catch (e) { /* already gone */ } }
+    r.src = want;
+    r.srcNode = this.recSourceNode(want);
+    if (r.srcNode) r.srcNode.connect(r.node);
+  }
+
+  async recorder(n) {
+    this.ensure();
+    if (!(await this.recReady)) throw new Error('Recording needs a newer browser (AudioWorklet)');
+    if (!this.recs) this.recs = Array(TRACKS).fill(null);
+    if (!this.recs[n]) {
+      const node = new AudioWorkletNode(this.ctx, 'rec-tap', {
+        numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2], channelCount: 2, channelCountMode: 'explicit',
+      });
+      node.connect(this.recSink);
+      const r = { node, src: undefined, srcNode: null, state: 'idle', startAt: 0 };
+      node.port.onmessage = e => {
+        if (e.data.cmd !== 'done') return;
+        r.state = 'idle';
+        const ch = this.recFinish(n, e.data.channels, e.data.sampleRate);
+        if (this.onRecorded) this.onRecorded(n, ch);
+        if (this.onRecState) this.onRecState(n, 'idle');
+      };
+      this.recs[n] = r;
+    }
+    this.recConnect(n);
+    return this.recs[n];
+  }
+
+  recState(n) { return this.recs && this.recs[n] ? this.recs[n].state : 'idle'; }
+
+  // start time quantized to the sequencer grid (QREC); steps = 0 → pattern length
+  recQuantTime(qrec) {
+    const now = this.ctx.currentTime + 0.01;
+    if (!this.playing || qrec === 255) return now;
+    const steps = qrec === 0 ? this.pattern().length : Number((QUANT_MODES.find(q => q[0] === qrec) || [0, '1'])[1]);
+    const stepDur = this.baseStep() / SCALES[this.pattern().scale].f;
+    const grid = steps * stepDur;
+    const k = Math.ceil((now - this.startTime) / grid - 1e-6);
+    return this.startTime + Math.max(0, k) * grid;
+  }
+
+  // start recording on track n's recorder. at: AudioContext time (null = now / quantized)
+  async recStart(n, at = null, lenSteps = null) {
+    const r = await this.recorder(n);
+    const set = this.track(n).rec;
+    if (set.src === 'in' && !this.mic) await this.enableInput();
+    if (!r.srcNode) this.recConnect(n);
+    const t0 = at ?? this.recQuantTime(set.qrec);
+    const len = lenSteps ? lenSteps * this.baseStep() : set.rlen >= 64 ? 60 : set.rlen * this.baseStep(); // MAX = 60 s
+    r.node.port.postMessage({ cmd: 'start', at: t0, max: Math.round(len * this.ctx.sampleRate) });
+    r.state = 'rec';
+    r.startAt = t0;
+    r.len = len;
+    if (this.onRecState) this.onRecState(n, 'rec', t0, len);
+  }
+
+  recStop(n, at = null) {
+    const r = this.recs && this.recs[n];
+    if (!r || r.state !== 'rec') return;
+    r.node.port.postMessage({ cmd: 'stop', at: at ?? this.ctx.currentTime });
+  }
+
+  // resample to 44.1 kHz and apply FIN / FOUT (in steps)
+  recFinish(n, channels, rate) {
+    let out = channels;
+    if (rate !== 44100 && channels[0].length) {
+      const len = Math.max(1, Math.round(channels[0].length * 44100 / rate));
+      const k = rate / 44100;
+      out = channels.map(c => {
+        const o = new Float32Array(len);
+        for (let i = 0; i < len; i++) {
+          const x = i * k, j = Math.floor(x), f = x - j;
+          o[i] = (c[j] || 0) * (1 - f) + (c[j + 1] ?? c[j] ?? 0) * f;
+        }
+        return o;
+      });
+    }
+    const set = this.track(n).rec;
+    const frames = out[0].length;
+    const fade = (steps, fin) => {
+      const m = Math.min(frames, Math.round(steps * this.baseStep() * 44100));
+      for (const c of out) for (let i = 0; i < m; i++) {
+        const g = i / m;
+        if (fin) c[i] *= g; else c[frames - 1 - i] *= g;
+      }
+    };
+    if (set.fin) fade(set.fin, true);
+    if (set.fout) fade(set.fout, false);
+    // mono if both channels are identical (mic input)
+    if (out.length === 2 && out[0].every((v, i) => v === out[1][i])) out = [out[0]];
+    return out;
   }
 
   // ---------- transport ----------
@@ -372,6 +540,8 @@ export class Engine {
 
   playStep(t, i, T, dur) {
     const pat = this.pattern();
+    const rt = pat.tracks[t].rec;
+    if (rt && rt[i] && this.onRecTrig) this.onRecTrig(t, Math.max(T, this.ctx.currentTime + 0.002));
     const step = pat.tracks[t].steps[i];
     if (!step) return;
     let time = T;
@@ -426,7 +596,7 @@ export class Engine {
     if (tr.machine === 'pickup') return;
 
     const slotIndex = locks.slot !== undefined ? locks.slot : tr.sample;
-    const meta = this.project.samples[slotIndex];
+    const meta = sampleAt(this.project, slotIndex);
     if (!meta || !this.buffers.get(meta.id)) return;
     const rateF = (p(3) - 64) / 63;
     if (Math.abs(rateF) < 0.01) return;
@@ -555,12 +725,15 @@ export class Engine {
   }
 
   previewSample(index) {
-    const s = this.project.samples[index];
-    if (!s || !this.buffers.get(s.id)) return;
+    const s = sampleAt(this.project, index);
+    if (!s || !this.buffers.get(s.id)) return null;
     const ctx = this.ensure();
+    if (this.pv) { try { this.pv.stop(); } catch (e) { /* */ } }
     const src = ctx.createBufferSource();
     src.buffer = this.buffers.get(s.id);
     src.connect(this.master);
     src.start();
+    this.pv = src;
+    return src;
   }
 }

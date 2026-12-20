@@ -105,6 +105,14 @@ export const FX_SETUP = {
 // ---------- sample attributes (audio editor) — written to the .ot file and project slots ----------
 export const LOOP_MODES = ['OFF', 'NORMAL', 'PIPO'];                 // stored 0,1,2
 export const TSTR_MODES = [[0, 'OFF'], [2, 'NORMAL'], [3, 'BEAT']];   // stored ids
+// Track recorder (one buffer per track, R1–R8 = sample index 128..135)
+export const REC_BASE = 128;
+export const REC_SOURCES = [['in', 'INPUT (mic)'], ...Array.from({ length: 8 }, (_, i) => [i, `T${i + 1}`]), ['main', 'MAIN']];
+export const REC_TRIG = ['ONE', 'ONE2', 'HOLD'];
+export const newRecSetup = () => ({ src: 'in', rlen: 64, trig: 0, loop: 1, qrec: 255, qpl: 255, fin: 0, fout: 0 });
+// sample meta for a pool index (0..127) or a recorder buffer (128..135)
+export const sampleAt = (p, i) => (i >= REC_BASE ? (p.rec || [])[i - REC_BASE] : p.samples[i]);
+
 export const QUANT_MODES = [[255, 'DIRECT'], [0, 'PATTERN'], [1, '1'], [2, '2'], [3, '3'], [4, '4'], [5, '6'], [6, '8'],
   [7, '12'], [8, '16'], [9, '24'], [10, '32'], [11, '48'], [12, '64'], [13, '96'], [14, '128'], [15, '192'], [16, '256']];
 
@@ -156,6 +164,7 @@ export function newTrack(sample) {
     lfo: [0, 1, 2].map(() => ({ pmtr: 0, wave: 0, mult: 0, trig: 0 })),
     level: 108,
     mute: false,
+    rec: newRecSetup(),
   };
 }
 
@@ -224,7 +233,7 @@ export const newStep = (kind = 'trig') => ({ kind, cond: 0, locks: {}, micro: 0,
 export function newProject(samples, empty = false) {
   const banks = Array.from({ length: BANKS }, () => null);
   banks[0] = newBank(!empty);
-  return { version: 2, name: 'NEW PROJECT', bpm: 120, samples, banks, ...(empty ? { empty: true } : {}) };
+  return { version: 2, name: 'NEW PROJECT', bpm: 120, samples, rec: Array(8).fill(null), banks, ...(empty ? { empty: true } : {}) };
 }
 
 export function ensureBank(p, b) {
@@ -290,8 +299,11 @@ export function migrate(p) {
   for (const b of p.banks) if (b) for (const part of b.parts) for (const t of part.tracks) {
     for (const k of ['loop', 'rateMode', 'tstr', 'tsns']) if (t[k] === undefined) t[k] = def[k];
     if (!t.ampSetup) t.ampSetup = [...def.ampSetup];
+    if (!t.rec) t.rec = newRecSetup();
   }
   p.samples.forEach(normalizeSample);
+  if (!Array.isArray(p.rec)) p.rec = Array(8).fill(null);
+  p.rec.forEach(r => r && normalizeSample(r));
   return p;
 }
 

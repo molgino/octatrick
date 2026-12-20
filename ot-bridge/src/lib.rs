@@ -90,6 +90,12 @@ pub struct PartIn {
 fn sixty_four() -> u8 {
     64
 }
+fn default_rec_src() -> [u8; 6] {
+    [1, 1, 64, 0, 0, 1]
+}
+fn default_rec_proc() -> [u8; 6] {
+    [0, 0, 0, 255, 255, 0]
+}
 fn default_amp_setup() -> [u8; 5] {
     [1, 1, 0, 0, 0]
 }
@@ -119,6 +125,12 @@ pub struct TrackIn {
     /// AMP setup: AMP, SYNC, ATCK, FX1, FX2
     #[serde(default = "default_amp_setup")]
     pub amp_setup: [u8; 5],
+    /// Recorder setup 1: INAB, INCD, RLEN, TRIG, SRC3, LOOP
+    #[serde(default = "default_rec_src")]
+    pub rec_src: [u8; 6],
+    /// Recorder setup 2: FIN, FOUT, AB, QREC, QPL, CD
+    #[serde(default = "default_rec_proc")]
+    pub rec_proc: [u8; 6],
     /// Machine page values per machine type (6 each)
     pub flex: [u8; 6],
     pub static_m: [u8; 6],
@@ -314,8 +326,24 @@ fn fill_part(part: &mut ot_tools_io::types::Part, pin: &PartIn) {
     for (t, tr) in pin.tracks.iter().take(8).enumerate() {
         part.audio_track_machine_types[t] = tr.machine.min(4);
         let slot = &mut part.audio_track_machine_slots[t];
-        slot.flex_slot_id = tr.slot.min(127);
-        slot.static_slot_id = tr.slot.min(127);
+        // Flex slots 129..136 (ids 128..135) are the track recorder buffers R1..R8
+        slot.flex_slot_id = tr.slot.min(135);
+        slot.static_slot_id = if tr.slot > 127 { 0 } else { tr.slot };
+        let r = &mut part.recorder_setup[t];
+        let [inab, incd, rlen, trig, src3, xloop] = tr.rec_src;
+        r.src.in_ab = inab;
+        r.src.in_cd = incd;
+        r.src.rlen = rlen.min(64);
+        r.src.trig = trig.min(2);
+        r.src.src3 = src3.min(10);
+        r.src.xloop = xloop.min(1);
+        let [fin, fout, ab, qrec, qpl, cd] = tr.rec_proc;
+        r.proc.fin = fin;
+        r.proc.fout = fout;
+        r.proc.ab = ab;
+        r.proc.qrec = qrec;
+        r.proc.qpl = qpl;
+        r.proc.cd = cd;
 
         let mp = &mut part.audio_track_machine_params[t];
         for (m, src) in [(&mut mp.flex_machine, &tr.flex), (&mut mp.static_machine, &tr.static_m)] {
@@ -462,7 +490,7 @@ fn fill_pattern(pat: &mut ot_tools_io::types::Pattern, pin: &PatternIn, tempo: u
                     if machines[t] == 0 {
                         pl.static_slot_id = (*v).min(127);
                     } else {
-                        pl.flex_slot_id = (*v).min(127);
+                        pl.flex_slot_id = (*v).min(135);
                     }
                 }
             }

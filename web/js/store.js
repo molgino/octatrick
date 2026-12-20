@@ -60,3 +60,5 @@ export async function libDelete(id) {
     t.onerror = () => rej(t.error);
   });
 }
+export const libFoldersGet = () => tx('kv', 'readonly', s => s.get('libFolders'));
+export const libFoldersPut = list => tx('kv', 'readwrite', s => s.put(list, 'libFolders'));

@@ -214,3 +214,17 @@ button:active { background: var(--key-hi); }
 .slcount { text-align: center; font-weight: 700; letter-spacing: .08em; color: var(--sel); }
 button.inline { padding: 3px 8px; font-size: 11px; margin-left: 4px; }
 #sliders > .setuphead, #sliders > .setupgrid, #sliders > .note { grid-column: 1 / -1; }
+
+/* ---- library folders ---- */
+.crumbs { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
+.crumbs .path { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; overflow-x: auto; scrollbar-width: none; white-space: nowrap; }
+.crumbs .path::-webkit-scrollbar { display: none; }
+.crumbs .path button { border: none; background: none; padding: 6px 4px; font-size: 13px; color: var(--sel); }
+.crumbs .path button:last-child { color: var(--text); font-weight: 700; }
+.crumbs .path i { color: var(--dim); font-style: normal; }
+.crumbs > button { flex: none; padding: 7px 10px; }
+.samples.lib li.dir { gap: 10px; }
+.samples.lib li.dir .ico { font-size: 22px; width: 72px; text-align: center; flex: none; }
+.samples.lib li.dir .chev { color: var(--dim); font-size: 20px; padding: 0 8px; }
+.pvmove { display: flex; gap: 6px; align-items: center; margin-top: 6px; font-size: 12px; color: var(--dim); }
+.pvmove select { flex: 1; min-width: 0; background: var(--key); border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 6px; color: var(--text); }

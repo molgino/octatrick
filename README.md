@@ -38,8 +38,11 @@ runs full-screen and offline. Everything is saved on the phone automatically.
   original tempo and trim length in bars). Everything is written to the `.ot` files and markers
 - Playback follows it: trim, loop and ping-pong loops, sample gain, and **timestretch** to the project
   tempo (TSTR), with RATE in PTCH or TSTR mode
-- **Sample library** that stays on the phone across projects: import single files, whole folders
-  or ZIP sample packs once, then browse by folder, search, and **prelisten** with one tap
+- **Sample library** that stays on the phone across projects, with a **folder tree**: open folders and
+  subfolders, go back with the breadcrumb, create, rename (or move) and delete folders, move samples
+  between folders. Import single files, whole folders or ZIP sample packs into the folder you are in —
+  folders and packs keep their own structure. Search the current folder and everything below it, and
+  **prelisten** with one tap
   (waveform, playhead, loop, auto-play). **USE** puts a sample on the track (or a sample lock) and
   copies it into a project slot. ★ saves a project sample (such as a mic recording) into the library
 - **Export to Octatrack**: one ZIP with everything the Octatrack needs

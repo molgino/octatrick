@@ -730,6 +730,7 @@ function openSamples(assign) {
   $('sAdd').onclick = () => $('sFile').click();
   $('sFile').onchange = async e => {
     const files = [...e.target.files];
+    e.target.value = '';
     let last = -1;
     for (const f of files) {
       try {
@@ -794,7 +795,7 @@ function openSamples(assign) {
 }
 
 // ---------- sample library ----------
-const LIB = { folder: 'All', q: '', sel: null, auto: true, loop: false, previewer: null };
+const LIB = { dir: '', q: '', sel: null, auto: true, loop: false, previewer: null, moving: false };
 const LIB_MAX_ROWS = 250;
 
 function previewer() {
@@ -820,46 +821,63 @@ async function openLibrary(assign) {
     <div class="tabs sheettabs"><button class="on">♪ LIBRARY</button><button id="toProj">◉ PROJECT ${S.project.samples.length}/128</button></div>
     <div class="row libimport">
       <button id="libAdd">＋ Files / ZIP</button>
-      ${dirSupported ? '<button id="libDir">＋ Folder</button>' : ''}
+      ${dirSupported ? '<button id="libDir">＋ Import folder</button>' : ''}
+      <button id="libNew">📁＋ New folder</button>
     </div>
-    <input type="search" id="libQ" class="libq" placeholder="Search ${items.length} samples…" value="${esc(LIB.q)}" autocomplete="off">
-    <div class="chips" id="libFolders"></div>
+    <div class="crumbs" id="libCrumbs"></div>
+    <input type="search" id="libQ" class="libq" placeholder="Search…" value="${esc(LIB.q)}" autocomplete="off">
     <div class="libprev" id="libPrev"></div>
     <ul class="samples lib" id="libList"></ul>
     <input type="file" id="libFile" accept="audio/*,.wav,.aif,.aiff,.mp3,.m4a,.flac,.ogg,.zip,application/zip" multiple hidden>
     ${dirSupported ? '<input type="file" id="libDirIn" webkitdirectory multiple hidden>' : ''}
-    <p class="note" id="libNote">Tap a sample to hear it. Import once — the library stays on this phone for every project.
-    ZIP sample packs are unpacked into their own folder. <span id="libUsage"></span></p>`);
+    <p class="note" id="libNote">Tap a folder to open it, a sample to hear it. Imports go into the folder you are in;
+    imported folders and ZIP packs keep their own folder structure. The library stays on this phone for every project. <span id="libUsage"></span></p>`);
 
   const inProject = id => S.project.samples.findIndex(s => s.lib === id);
+  let folders = await lib.allFolders(items);
+  const refresh = async () => { items = await lib.list(); folders = await lib.allFolders(items); };
+  const countIn = p => items.filter(m => lib.isUnder(lib.fullPath(m), p)).length;
+  const nSamples = n => `${n} sample${n === 1 ? '' : 's'}`;
+  const rel = p => (LIB.dir ? p.slice(LIB.dir.length + 1) : p);
+  // search: everything below the current folder; otherwise just this folder's samples
   const visible = () => {
     const q = LIB.q.trim().toLowerCase();
-    return items.filter(m => (LIB.folder === 'All' || m.folder === LIB.folder)
-      && (!q || `${m.name} ${m.folder} ${m.path}`.toLowerCase().includes(q)));
+    if (q) return items.filter(m => lib.isUnder(lib.fullPath(m), LIB.dir) && `${m.name} ${lib.fullPath(m)}`.toLowerCase().includes(q));
+    return items.filter(m => lib.fullPath(m) === LIB.dir);
   };
 
-  function renderFolders() {
-    const fs = lib.folders(items);
-    if (LIB.folder !== 'All' && !fs.includes(LIB.folder)) LIB.folder = 'All';
-    $('libFolders').innerHTML = ['All', ...fs].map(f => {
-      const n = f === 'All' ? items.length : items.filter(m => m.folder === f).length;
-      return `<button data-f="${esc(f)}" class="${f === LIB.folder ? 'on' : ''}">${esc(f)} <small>${n}</small></button>`;
-    }).join('');
+  function renderCrumbs() {
+    if (LIB.dir && !folders.includes(LIB.dir)) LIB.dir = '';
+    const parts = LIB.dir ? LIB.dir.split('/') : [];
+    const editable = LIB.dir && parts[0] !== 'Factory';
+    $('libCrumbs').innerHTML = `
+      ${LIB.dir ? '<button data-dir-up aria-label="Up one folder">‹</button>' : ''}
+      <span class="path"><button data-dir="">⌂ Library</button>${parts.map((p, i) => `<i>›</i><button data-dir="${esc(parts.slice(0, i + 1).join('/'))}">${esc(p)}</button>`).join('')}</span>
+      ${editable ? '<button id="dirRen" aria-label="Rename folder">✎</button><button id="dirDel" aria-label="Delete folder">🗑</button>' : ''}`;
+    $('libQ').placeholder = `Search ${LIB.dir ? `in ${LIB.dir.split('/').pop()}` : 'all'} (${nSamples(countIn(LIB.dir))})…`;
   }
 
   function renderList() {
+    const q = LIB.q.trim();
+    const sub = q ? [] : lib.childFolders(folders, LIB.dir);
     const v = visible();
     const rows = v.slice(0, LIB_MAX_ROWS);
-    $('libList').innerHTML = rows.map(m => {
+    const folderRows = sub.map(f => `<li class="dir" data-dir="${esc(f)}"><span class="ico">📁</span>
+        <span class="nm">${esc(f.split('/').pop())}<small>${nSamples(countIn(f))}${lib.childFolders(folders, f).length ? ` · ${lib.childFolders(folders, f).length} folder${lib.childFolders(folders, f).length === 1 ? '' : 's'}` : ''}</small></span><span class="chev">›</span></li>`).join('');
+    const sampleRows = rows.map(m => {
       const slot = inProject(m.id);
+      const where = q && lib.fullPath(m) !== LIB.dir ? `${esc(rel(lib.fullPath(m)))} · ` : '';
       return `<li data-id="${esc(m.id)}" class="${m.id === LIB.sel ? 'cur' : ''}">
         ${waveSvg(m.peaks || [])}
-        <span class="nm">${esc(m.name)}<small>${esc(m.folder)}${m.path ? ' / ' + esc(m.path) : ''} · ${fmtDur(m.dur || 0)}${m.ch === 2 ? ' · st' : ''}${slot >= 0 ? ` · <b class="inproj">slot ${slot + 1}</b>` : ''}</small></span>
+        <span class="nm">${esc(m.name)}<small>${where}${fmtDur(m.dur || 0)}${m.ch === 2 ? ' · st' : ''}${slot >= 0 ? ` · <b class="inproj">slot ${slot + 1}</b>` : ''}</small></span>
         <button data-act="use" class="${assign ? 'key accent' : ''}">${assign ? 'USE' : slot >= 0 ? '✓' : '＋'}</button>
       </li>`;
-    }).join('') || `<li class="empty">${items.length ? 'No samples match.' : 'No samples yet.'}</li>`;
+    }).join('');
+    $('libList').innerHTML = folderRows + sampleRows
+      || `<li class="empty">${q ? 'No samples match.' : items.length || folders.length ? 'This folder is empty — import here with ＋ Files / ZIP.' : 'No samples yet.'}</li>`;
     if (v.length > rows.length) $('libList').insertAdjacentHTML('beforeend', `<li class="empty">Showing ${rows.length} of ${v.length} — search to narrow down.</li>`);
   }
+  const goDir = d => { LIB.dir = d; LIB.q = ''; $('libQ').value = ''; renderCrumbs(); renderList(); };
 
   function renderPreview() {
     const m = items.find(x => x.id === LIB.sel);
@@ -873,7 +891,8 @@ async function openLibrary(assign) {
         <button id="pvAuto" class="key ${LIB.auto ? 'on' : ''}">AUTO</button>
         <span class="pvname">${m ? esc(m.name) : ''}</span>
         ${m && !m.factory ? '<button id="pvRen" aria-label="Rename">✎</button><button id="pvMove" aria-label="Move to folder">⇄</button><button id="pvDel" aria-label="Delete from library">🗑</button>' : ''}
-      </div>`;
+      </div>
+      ${LIB.moving && m && !m.factory ? `<div class="pvmove"><span>Move to</span><select id="pvMoveSel">${folders.filter(f => !f.startsWith('Factory')).map(f => `<option value="${esc(f)}" ${f === lib.fullPath(m) ? 'selected' : ''}>${esc(f)}</option>`).join('')}<option value="__new">New folder…</option></select><button id="pvMoveOk" class="key accent">MOVE</button></div>` : ''}`;
   }
 
   async function play(m) {
@@ -919,18 +938,42 @@ async function openLibrary(assign) {
   raf = requestAnimationFrame(tick);
   onSheetClose = () => { cancelAnimationFrame(raf); if (LIB.previewer) LIB.previewer.stop(); };
 
-  renderFolders(); renderList(); renderPreview();
+  renderCrumbs(); renderList(); renderPreview();
   lib.usage().then(u => { if (u && $('libUsage')) $('libUsage').textContent = `Storage: ${fmtMB(u.used)} used of ${fmtMB(u.quota)}.`; });
 
   $('toProj').onclick = () => openSamples(assign);
   $('libQ').addEventListener('input', e => { LIB.q = e.target.value; renderList(); });
-  $('libFolders').addEventListener('click', e => {
+  $('libCrumbs').addEventListener('click', async e => {
     const b = e.target.closest('button');
     if (!b) return;
-    LIB.folder = b.dataset.f;
-    renderFolders(); renderList();
+    if (b.dataset.dirUp !== undefined) { goDir(LIB.dir.includes('/') ? LIB.dir.slice(0, LIB.dir.lastIndexOf('/')) : ''); return; }
+    if (b.dataset.dir !== undefined) { goDir(b.dataset.dir); return; }
+    if (b.id === 'dirRen') {
+      const v = prompt('Folder name (use / to move it into another folder)', LIB.dir);
+      if (!v || !v.trim()) return;
+      try { await lib.renameFolder(LIB.dir, v); await refresh(); goDir(lib.cleanPath(v)); } catch (err) { toast(err.message); }
+    }
+    if (b.id === 'dirDel') {
+      const n = countIn(LIB.dir);
+      if (!confirm(`Delete folder "${LIB.dir}"${n ? ` and its ${n} samples` : ''} from the library? Projects that use them keep their copies.`)) return;
+      previewer().stop();
+      await lib.deleteFolder(LIB.dir);
+      await refresh();
+      goDir(LIB.dir.includes('/') ? LIB.dir.slice(0, LIB.dir.lastIndexOf('/')) : '');
+    }
   });
+  $('libNew').onclick = async () => {
+    const v = prompt(`New folder${LIB.dir ? ` in ${LIB.dir}` : ''}`, '');
+    if (!v || !v.trim()) return;
+    const path = lib.cleanPath(LIB.dir ? `${LIB.dir}/${v}` : v);
+    if (!path || path.startsWith('Factory')) { toast('Choose another name'); return; }
+    await lib.createFolder(path);
+    await refresh();
+    goDir(path);
+  };
   $('libList').addEventListener('click', e => {
+    const d = e.target.closest('li[data-dir]');
+    if (d) { goDir(d.dataset.dir); return; }
     const li = e.target.closest('li[data-id]');
     if (!li) return;
     const m = items.find(x => x.id === li.dataset.id);
@@ -953,17 +996,28 @@ async function openLibrary(assign) {
       const v = prompt('Sample name', m.name);
       if (v && v.trim()) { await lib.rename(m, v.trim().slice(0, 60)); renderList(); renderPreview(); }
     }
-    if (id === 'pvMove') {
-      const v = prompt(`Move to folder (existing: ${lib.folders(items).filter(f => f !== 'Factory').join(', ')})`, m.folder);
-      if (v && v.trim() && v.trim() !== 'Factory') { await lib.move(m, v.trim().slice(0, 40)); items = await lib.list(); renderFolders(); renderList(); }
+    if (id === 'pvMove') { LIB.moving = !LIB.moving; renderPreview(); }
+    if (id === 'pvMoveOk') {
+      let to = $('pvMoveSel').value;
+      if (to === '__new') {
+        const v = prompt('New folder (use / for subfolders)', LIB.dir);
+        if (!v || !v.trim()) return;
+        to = lib.cleanPath(v);
+      }
+      if (!to || to.startsWith('Factory')) { toast('Choose another folder'); return; }
+      await lib.moveTo(m, to);
+      await refresh();
+      LIB.moving = false;
+      toast(`${m.name} → ${to}`);
+      renderCrumbs(); renderList(); renderPreview();
     }
     if (id === 'pvDel') {
       if (!confirm(`Delete "${m.name}" from the library? (Projects that already use it keep their copy.)`)) return;
       previewer().stop();
       await lib.remove(m);
-      items = await lib.list();
+      await refresh();
       LIB.sel = null;
-      renderFolders(); renderList(); renderPreview();
+      renderCrumbs(); renderList(); renderPreview();
     }
   });
 
@@ -973,10 +1027,9 @@ async function openLibrary(assign) {
       const res = await lib.importFiles(engine.ensure(), files, fallback, (d, n, name) => {
         if (d < n) toast(`Importing ${d + 1}/${n} · ${name.replace(/^.*\//, '')}`, 60000);
       });
-      items = await lib.list();
+      await refresh();
       if (!$('libList')) return;
-      $('libQ').placeholder = `Search ${items.length} samples…`;
-      renderFolders(); renderList();
+      renderCrumbs(); renderList();
       const parts = [`${res.added} added`];
       if (res.skipped) parts.push(`${res.skipped} already in library`);
       if (res.failed.length) parts.push(`${res.failed.length} could not be read`);
@@ -985,10 +1038,11 @@ async function openLibrary(assign) {
     } catch (err) { toast('Import failed: ' + err.message); }
   };
   $('libAdd').onclick = () => $('libFile').click();
-  $('libFile').onchange = e => runImport([...e.target.files], 'Imported');
+  const takeFiles = e => { const f = [...e.target.files]; e.target.value = ''; return f; }; // allow picking the same file again
+  $('libFile').onchange = e => runImport(takeFiles(e), LIB.dir.startsWith('Factory') ? '' : LIB.dir);
   if (dirSupported) {
     $('libDir').onclick = () => $('libDirIn').click();
-    $('libDirIn').onchange = e => runImport([...e.target.files], 'Imported');
+    $('libDirIn').onchange = e => runImport(takeFiles(e), LIB.dir.startsWith('Factory') ? '' : LIB.dir);
   }
 }
 

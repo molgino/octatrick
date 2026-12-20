@@ -1,5 +1,5 @@
 // Offline cache for the app shell. Bump VERSION when files change.
-const VERSION = 'octatrick-v4';
+const VERSION = 'octatrick-v5';
 const FILES = [
   './', 'index.html', 'style.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png',
   'js/app.js', 'js/engine.js', 'js/model.js', 'js/kit.js', 'js/store.js', 'js/export.js', 'js/importer.js', 'js/fx.js', 'js/lofi-worklet.js', 'js/library.js', 'js/editor.js', 'js/stretch.js',

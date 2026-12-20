@@ -47,16 +47,76 @@ export async function list() {
   }
   return [...factoryItems(), ...cache];
 }
-export const folders = items => [...new Set(items.map(i => i.folder))];
+
+// ---------- folder tree ----------
+// A sample's folder is its full path "Pack/Drums/Kicks" (stored as folder = "Pack", path = "Drums/Kicks").
+export const fullPath = m => (m.path ? `${m.folder}/${m.path}` : m.folder);
+const splitPath = p => p.split('/').map(x => x.trim()).filter(Boolean);
+export const cleanPath = p => splitPath(String(p).replace(/\\/g, '/')).join('/');
+function setPath(m, p) {
+  const parts = splitPath(p);
+  m.folder = parts.shift() || 'Imported';
+  m.path = parts.join('/');
+}
+export const isUnder = (p, base) => !base || p === base || p.startsWith(base + '/');
+
+// Empty folders (created by the user) are remembered separately
+let extraDirs = null;
+async function dirs() {
+  if (!extraDirs) extraDirs = (await store.libFoldersGet()) || [];
+  return extraDirs;
+}
+async function saveDirs(list) {
+  extraDirs = [...new Set(list)].sort();
+  await store.libFoldersPut(extraDirs);
+}
+
+// All folder paths (incl. parents of every sample folder and the empty ones)
+export async function allFolders(items) {
+  const set = new Set();
+  const add = p => { const parts = splitPath(p); for (let i = 1; i <= parts.length; i++) set.add(parts.slice(0, i).join('/')); };
+  items.forEach(m => add(fullPath(m)));
+  (await dirs()).forEach(add);
+  return [...set].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+}
+// Direct subfolders of base ('' = root)
+export const childFolders = (all, base) => all.filter(p => {
+  if (!isUnder(p, base) || p === base) return false;
+  const rest = base ? p.slice(base.length + 1) : p;
+  return !rest.includes('/');
+});
+
+export async function createFolder(path) {
+  path = cleanPath(path);
+  if (!path) return;
+  await saveDirs([...(await dirs()), path]);
+}
+// Rename / move a folder with everything in it
+export async function renameFolder(from, to) {
+  to = cleanPath(to);
+  if (!to || to === from || isUnder(to, from)) throw new Error('Choose a different folder name');
+  await list();
+  for (const m of cache) {
+    const p = fullPath(m);
+    if (isUnder(p, from)) { setPath(m, to + p.slice(from.length)); await store.libUpdate(strip(m)); }
+  }
+  await saveDirs((await dirs()).map(d => (isUnder(d, from) ? to + d.slice(from.length) : d)));
+  cache = null;
+}
+export async function deleteFolder(path) {
+  await list();
+  for (const m of [...cache]) if (isUnder(fullPath(m), path)) await remove(m);
+  await saveDirs((await dirs()).filter(d => !isUnder(d, path)));
+}
+export async function moveTo(meta, path) {
+  setPath(meta, cleanPath(path));
+  await store.libUpdate(strip(meta));
+  cache = null;
+}
 
 export async function rename(meta, name) {
   meta.name = name;
   await store.libUpdate(strip(meta));
-}
-export async function move(meta, folder) {
-  meta.folder = folder;
-  await store.libUpdate(strip(meta));
-  cache = null;
 }
 export async function remove(meta) {
   await store.libDelete(meta.id);
@@ -67,8 +127,14 @@ const strip = m => { const { data, slices, factory: f, ...rest } = m; return res
 
 // ---------- import ----------
 // files: File[] (from <input multiple> or <input webkitdirectory>). ZIP files are unpacked.
+// base: folder path to import into ('' = top level; loose files then go to "Imported").
+// Folder imports and ZIP packs keep their own folder structure below base.
 // onProgress(done, total, name). Returns { added, skipped, failed: [names] }.
-export async function importFiles(ctx, files, fallbackFolder, onProgress) {
+export async function importFiles(ctx, files, base, onProgress) {
+  const place = rel => {
+    const parts = [...splitPath(base || ''), ...rel];
+    return { folder: parts.shift() || 'Imported', path: parts.join('/') };
+  };
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   const jobs = [];
   for (const f of files) {
@@ -82,17 +148,14 @@ export async function importFiles(ctx, files, fallbackFolder, onProgress) {
         for (const e of entries) {
           const parts = e.name.split('/').filter(Boolean);
           parts.pop();
-          const folder = wrapped ? parts.shift() : baseName(f.name);
-          jobs.push({ name: e.name, size: e.size, folder, path: parts.join('/'), read: e.read });
+          const rel = wrapped ? parts : [baseName(f.name), ...parts];
+          jobs.push({ name: e.name, size: e.size, ...place(rel), read: e.read });
         }
       } catch (err) { jobs.push({ name: f.name, error: err }); }
     } else if (AUDIO_EXT.test(f.name) || (f.type || '').startsWith('audio/')) {
       const parts = rel.split('/').filter(Boolean);
       parts.pop();
-      jobs.push({
-        name: f.name, size: f.size, folder: parts.length ? parts[0] : fallbackFolder,
-        path: parts.slice(1).join('/'), read: () => f.arrayBuffer(),
-      });
+      jobs.push({ name: f.name, size: f.size, ...place(parts), read: () => f.arrayBuffer() });
     }
   }
   const existing = new Set(((await store.libList()) || []).map(m => `${m.folder}|${m.path}|${m.file}|${m.size}`));

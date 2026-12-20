@@ -240,3 +240,18 @@ button.inline { padding: 3px 8px; font-size: 11px; margin-left: 4px; }
 @keyframes recblink { 50% { opacity: .55; } }
 .step.rectrig::after { content: ''; position: absolute; right: 4px; top: 4px; width: 7px; height: 7px; border-radius: 50%; background: #ff4a35; }
 .tracks button.recording b::after { content: ' ●'; color: #ff4a35; }
+
+/* pattern sheet tools */
+.patgrid.pats button { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 10px 0; }
+.patgrid.pats button small { font-size: 10px; font-weight: 400; opacity: .7; min-height: 12px; }
+.lenrow.tools button.on { background: var(--trig); color: #160700; border-color: var(--trig); }
+.patgrid.tool-paste button:not(.on) { border-style: dashed; border-color: var(--play); }
+.patgrid.tool-clear button:not(.empty) { border-style: dashed; border-color: #ff4a35; }
+.patgrid.tool-copy button:not(.empty) { border-style: dashed; }
+.note.tool-paste { color: var(--play); }
+.note.tool-clear { color: #ff6a55; }
+.cprow { align-items: center; }
+.cprow span { flex: 0 0 auto; min-width: 72px; font-size: 12px; color: var(--dim); }
+.lenrow.tools { grid-template-columns: repeat(4, 1fr) 48px; gap: 6px; }
+.lenrow.tools button { min-width: 0; padding-left: 0; padding-right: 0; }
+.patgrid.pats button { padding: 8px 0; }

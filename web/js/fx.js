@@ -252,6 +252,54 @@ class Compressor extends Base {
   }
 }
 
+// Octatrack-style versions (AudioWorklet, see lofi-worklet.js). Used once the worklet module has
+// loaded; the Web Audio versions above are the fallback.
+class OtFilterFx extends Base {
+  constructor(ctx) {
+    super(ctx);
+    this.w = new AudioWorkletNode(ctx, 'otfilter', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] });
+    this.input.connect(this.w).connect(this.output);
+    this.drive = 0;
+  }
+  setup(st) {
+    const d = (st && st[5]) || 0; // FILTER SETUP DIST
+    if (d !== this.drive) { this.drive = d; this.w.parameters.get('drive').setValueAtTime(d / 127, this.ctx.currentTime); }
+  }
+  apply(p, t) {
+    const [base, width, q, depth, atk, dec] = p;
+    const P = this.w.parameters;
+    P.get('hp').setTargetAtTime(base === 0 ? 5 : hz(base), t, SMOOTH);
+    P.get('lp').setTargetAtTime(hz(Math.min(127, base + width)), t, SMOOTH);
+    P.get('res').setValueAtTime(Math.pow(q / 127, 0.7), t);
+    P.get('env').setValueAtTime(bip(depth) * 5, t);
+    P.get('atk').setValueAtTime(Math.pow(atk / 127, 2) * 2 + 0.001, t);
+    P.get('dec').setValueAtTime(Math.pow(dec / 127, 2) * 3 + 0.01, t);
+  }
+  trig(time) { if (this.last.length && this.last[3] !== 64) this.w.port.postMessage({ t: time }); }
+}
+
+class OtCompFx extends Base {
+  constructor(ctx) {
+    super(ctx);
+    this.w = new AudioWorkletNode(ctx, 'otcomp', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] });
+    this.input.connect(this.w).connect(this.output);
+  }
+  setup(st) {
+    const r = st && st[0] ? 1 : 0; // COMP SETUP RMS
+    if (r !== this.rms) { this.rms = r; this.w.parameters.get('rms').setValueAtTime(r, this.ctx.currentTime); }
+  }
+  apply(p, t) {
+    const [atk, rel, thrs, rat, gain, mix] = p;
+    const P = this.w.parameters;
+    P.get('atk').setValueAtTime(0.00003 + Math.pow(atk / 127, 2) * 0.3, t);   // ~0.03 ms .. 300 ms
+    P.get('rel').setValueAtTime(0.005 + Math.pow(rel / 127, 2) * 2, t);
+    P.get('thr').setValueAtTime(-(thrs / 127) * 48, t);
+    P.get('ratio').setValueAtTime(rat >= 127 ? 100 : 1 + Math.pow(rat / 127, 2) * 30, t);
+    P.get('gain').setValueAtTime(Math.pow(10, ((gain / 127) * 30) / 20), t);  // make-up 0..+30 dB
+    P.get('mix').setValueAtTime(mix / 127, t);
+  }
+}
+
 // LO-FI: distortion, sample-rate and bit reduction, amplitude modulation (AudioWorklet)
 class LoFi extends Base {
   constructor(ctx) {
@@ -371,7 +419,7 @@ class Reverb extends Base {
 
 export function createFx(ctx, id, engine) {
   switch (id) {
-    case 4: return new Filter(ctx);
+    case 4: return engine && engine.dspReady ? new OtFilterFx(ctx) : new Filter(ctx);
     case 12: return new Eq(ctx);
     case 13: return new DjEq(ctx);
     case 16: return new Phaser(ctx);
@@ -379,7 +427,7 @@ export function createFx(ctx, id, engine) {
     case 18: return new ModDelay(ctx, true);
     case 5: return new Spatializer(ctx);
     case 19: return new Comb(ctx);
-    case 24: return new Compressor(ctx);
+    case 24: return engine && engine.dspReady ? new OtCompFx(ctx) : new Compressor(ctx);
     case 28: return new LoFi(ctx);
     case 8: return new Delay(ctx, engine);
     case 20: return new Reverb(ctx, 'plate');

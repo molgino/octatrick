@@ -14,7 +14,7 @@ import { buildExport, encodeWav, otName } from './export.js';
 import * as lib from './library.js';
 
 // Shown in the menu so you can check which version is running
-const BUILD = '2026-12-20 · v7';
+const BUILD = '2026-12-21 · v8';
 
 const $ = id => document.getElementById(id);
 const engine = new Engine();
@@ -31,7 +31,7 @@ const S = {
   setup: false,     // showing the SETUP page of the current tab (double-tap a tab)
   scn: null,        // scene edit: 'A' | 'B' | null
   followPage: true,
-  clipboard: null,
+  clip: null,       // {pattern, track, part} copies (JSON) for paste
 };
 
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
@@ -440,7 +440,7 @@ function bind() {
     renderHeader(); renderGrid();
   };
   $('lenBtn').onclick = openPatternSettings;
-  $('patBtn').onclick = openPatterns;
+  $('patBtn').onclick = () => openPatterns();
   $('menuBtn').onclick = openMenu;
 
   longPress($('tracks'), '[data-track]', b => {
@@ -632,45 +632,121 @@ function toast(msg, ms = 2600) {
 
 const patternEmpty = p => p.tracks.every(t => !Object.keys(t.steps).length);
 
+// Pattern sheet. Tool modes work like the Octatrack's copy/paste: pick a tool, then tap patterns.
+// SELECT: switch pattern (cued while playing) · COPY: tap the source (then switches to PASTE) ·
+// PASTE: every tapped pattern gets the copy · CLEAR: tapped patterns are cleared. UNDO reverts the last change.
+const PS = { tool: 'select', undo: null };
 function openPatterns(viewBank = S.bank) {
+  if (typeof viewBank !== 'number') viewBank = S.bank;
   const b = S.project.banks[viewBank];
   const np = engine.nextPattern;
+  const clip = S.clip || {};
+  if (PS.tool === 'paste' && !clip.pattern) PS.tool = 'select';
+  const tools = [['select', 'SELECT'], ['copy', 'COPY'], ['paste', 'PASTE'], ['clear', 'CLEAR']];
+  const hint = {
+    select: engine.playing ? 'Tap a pattern: it starts when the current one ends.' : 'Tap a pattern to open it.',
+    copy: 'Tap the pattern to copy.',
+    paste: `Tap patterns to paste ${clip.patternName || ''} into them — as many as you like.`,
+    clear: 'Tap patterns to clear them.',
+  }[PS.tool];
   const body = openSheet('BANKS · PATTERNS · PARTS', `
     <div class="patgrid banks">${[...BANK_LETTERS].map((l, i) => `<button data-bank="${i}" class="${i === viewBank ? 'on' : ''} ${S.project.banks[i] ? '' : 'empty'}">${l}</button>`).join('')}</div>
-    <div class="patgrid">${Array.from({ length: 16 }, (_, i) => {
+    <div class="lenrow tools">${tools.map(([k, l]) => `<button data-tool="${k}" class="${PS.tool === k ? 'on' : ''}" ${k === 'paste' && !clip.pattern ? 'disabled' : ''}>${l}</button>`).join('')}
+      <button id="pUndo" ${PS.undo ? '' : 'disabled'} aria-label="Undo">↶</button></div>
+    <p class="note tool-${PS.tool}">${hint}</p>
+    <div class="patgrid pats tool-${PS.tool}">${Array.from({ length: 16 }, (_, i) => {
       const p = b ? b.patterns[i] : null;
       const on = viewBank === S.bank && i === S.pattern;
       const cued = np && np.bank === viewBank && np.pattern === i;
-      return `<button data-pat="${i}" class="${on ? 'on' : ''} ${cued ? 'cued' : ''} ${!p || patternEmpty(p) ? 'empty' : ''}">${patName(viewBank, i)}</button>`;
+      const empty = !p || patternEmpty(p);
+      return `<button data-pat="${i}" class="${on ? 'on' : ''} ${cued ? 'cued' : ''} ${empty ? 'empty' : ''}">${patName(viewBank, i)}<small>${empty ? '' : `P${p.part + 1}`}</small></button>`;
     }).join('')}</div>
     <p class="note">PART for ${patName(S.bank, S.pattern)} (track sounds, FX and scenes are stored in the part):</p>
-    <div class="lenrow">${Array.from({ length: PARTS }, (_, i) => `<button data-part="${i}" class="${pat().part === i ? 'on' : ''}">PART ${i + 1}</button>`).join('')}</div>
-    <div class="row"><button id="pCopy">COPY ${patName(S.bank, S.pattern)}</button><button id="pPaste" ${S.clipboard ? '' : 'disabled'}>PASTE</button><button id="pClear">CLEAR</button></div>
-    <p class="note">While playing, the chosen pattern starts when the current one ends.</p>`);
+    <div class="lenrow parts">${Array.from({ length: PARTS }, (_, i) => `<button data-part="${i}" class="${pat().part === i ? 'on' : ''}">PART ${i + 1}</button>`).join('')}</div>
+    <div class="row cprow"><span>PART ${pat().part + 1}</span><button id="partCopy">COPY</button><button id="partPaste" ${clip.part ? '' : 'disabled'}>PASTE${clip.part ? ` ${clip.partName}` : ''}</button></div>
+    <div class="row cprow"><span>TRACK T${S.track + 1}</span><button id="trkCopy">COPY</button><button id="trkPaste" ${clip.track ? '' : 'disabled'}>PASTE</button><button id="trkClear">CLEAR</button></div>`);
+  const reopen = () => openPatterns(viewBank);
+  const snapshot = (label, bankIdx, apply) => {
+    ensureBank(S.project, bankIdx);
+    const bk = S.project.banks[bankIdx];
+    PS.undo = { label, bankIdx, patterns: JSON.stringify(bk.patterns), parts: JSON.stringify(bk.parts) };
+    apply(bk);
+    save(); renderAll();
+  };
+
   body.querySelector('.banks').onclick = e => {
     const x = e.target.closest('[data-bank]');
     if (x) openPatterns(Number(x.dataset.bank));
   };
-  body.querySelectorAll('.patgrid')[1].onclick = e => {
+  body.querySelector('.tools').onclick = e => {
+    const x = e.target.closest('[data-tool]');
+    if (x) { PS.tool = x.dataset.tool; reopen(); }
+  };
+  $('pUndo').onclick = () => {
+    const u = PS.undo;
+    if (!u) return;
+    const bk = S.project.banks[u.bankIdx];
+    bk.patterns = JSON.parse(u.patterns); bk.parts = JSON.parse(u.parts);
+    PS.undo = null;
+    toast(`Undone: ${u.label}`);
+    save(); renderAll(); reopen();
+  };
+  body.querySelector('.pats').onclick = e => {
     const x = e.target.closest('[data-pat]');
     if (!x) return;
-    ensureBank(S.project, viewBank);
     const i = Number(x.dataset.pat);
+    const name = patName(viewBank, i);
+    if (PS.tool === 'copy') {
+      ensureBank(S.project, viewBank);
+      S.clip = { ...clip, pattern: JSON.stringify(S.project.banks[viewBank].patterns[i]), patternName: name };
+      PS.tool = 'paste';
+      toast(`${name} copied — tap patterns to paste`);
+      reopen(); return;
+    }
+    if (PS.tool === 'paste') {
+      snapshot(`paste into ${name}`, viewBank, bk => { bk.patterns[i] = JSON.parse(clip.pattern); });
+      toast(`${clip.patternName} → ${name}`);
+      reopen(); return;
+    }
+    if (PS.tool === 'clear') {
+      snapshot(`clear ${name}`, viewBank, bk => { bk.patterns[i] = newPattern(); });
+      toast(`${name} cleared`);
+      reopen(); return;
+    }
+    ensureBank(S.project, viewBank);
     if (engine.playing && !(viewBank === engine.bank && i === engine.patternIndex)) engine.nextPattern = { bank: viewBank, pattern: i };
     else { S.bank = viewBank; S.pattern = i; syncEngine(); }
     S.sel = null; S.page = 0;
     save(); closeSheet(); renderAll();
   };
-  body.querySelector('.lenrow').onclick = e => {
+  body.querySelector('.parts').onclick = e => {
     const x = e.target.closest('[data-part]');
     if (!x) return;
     pat().part = Number(x.dataset.part);
-    save(); openPatterns(viewBank); renderAll();
+    save(); renderAll(); reopen();
   };
-  $('pCopy').onclick = () => { S.clipboard = JSON.stringify(pat()); toast(`${patName(S.bank, S.pattern)} copied`); closeSheet(); };
-  $('pPaste').onclick = () => { bank().patterns[S.pattern] = JSON.parse(S.clipboard); save(); closeSheet(); renderAll(); };
-  $('pClear').onclick = () => {
-    if (confirm(`Clear pattern ${patName(S.bank, S.pattern)}?`)) { bank().patterns[S.pattern] = newPattern(); save(); closeSheet(); renderAll(); }
+  $('partCopy').onclick = () => {
+    S.clip = { ...clip, part: JSON.stringify(part()), partName: `${BANK_LETTERS[S.bank]}·P${pat().part + 1}` };
+    toast(`Part ${pat().part + 1} copied`); reopen();
+  };
+  $('partPaste').onclick = () => {
+    const k = pat().part;
+    snapshot(`paste part ${k + 1}`, S.bank, bk => { bk.parts[k] = JSON.parse(clip.part); });
+    toast(`${clip.partName} → part ${k + 1}`); reopen();
+  };
+  $('trkCopy').onclick = () => {
+    S.clip = { ...clip, track: JSON.stringify(patTrack()), trackName: `${patName(S.bank, S.pattern)} T${S.track + 1}` };
+    toast(`T${S.track + 1} copied`); reopen();
+  };
+  $('trkPaste').onclick = () => {
+    const pi = S.pattern, t = S.track;
+    snapshot(`paste T${t + 1}`, S.bank, bk => { bk.patterns[pi].tracks[t] = JSON.parse(clip.track); });
+    toast(`${clip.trackName} → T${t + 1}`); reopen();
+  };
+  $('trkClear').onclick = () => {
+    const pi = S.pattern, t = S.track;
+    snapshot(`clear T${t + 1}`, S.bank, bk => { const tr = bk.patterns[pi].tracks[t]; tr.steps = {}; delete tr.rec; });
+    toast(`T${t + 1} cleared`); reopen();
   };
 }
 

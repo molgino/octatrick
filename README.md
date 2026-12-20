@@ -11,8 +11,10 @@ runs full-screen and offline. Everything is saved on the phone automatically.
 - **8 audio tracks** with all five Octatrack machines: **Flex**, **Static**, **Thru** (phone mic as
   live input), **Neighbor** (feeds the previous track through this track's effects) and **Pickup**
   (exported; not playable in the app)
-- **16 banks × 16 patterns** (A01–P16) and **4 parts per bank**, with copy / paste / clear;
-  cue the next pattern while playing
+- **16 banks × 16 patterns** (A01–P16) and **4 parts per bank**; cue the next pattern while playing.
+  The pattern sheet has COPY / PASTE / CLEAR tools: copy a pattern once, then tap as many patterns
+  (in any bank) as you like to paste into them; ↶ undoes the last paste or clear. Parts and single
+  tracks can be copied and pasted too
 - **All parameter pages** per track:
   - **SRC** – PTCH, STRT, LEN, RATE, RTRG, RTIM (Flex/Static), Thru and Neighbor inputs, slice mode, length mode
   - **AMP** – ATK, HOLD, REL, VOL, BAL
@@ -91,6 +93,11 @@ card backup.
 
 ### What is approximate
 
+- **Sound character**: Elektron's DSP code is not public, so Octatrick emulates the traits the
+  Octatrack is known for: a feed-forward peak compressor with a hard knee, very fast timing (it rides
+  single waveform cycles, so it pumps and adds grit) and make-up gain into a soft clipper; a 2-pole
+  resonant multimode filter with input drive (FILTER SETUP DIST) and saturating resonance; and an
+  output that saturates and clips when the mix is hot, instead of a clean limiter.
 - **Sound**: the in-app preview is Octatrick's own Web Audio engine. Filters, envelopes and especially
   the effects (reverbs, compressor, lo-fi, comb) are close to, but not exactly like, the Octatrack.
   The *values* written to the project are what you set; only the preview differs.

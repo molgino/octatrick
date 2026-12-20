@@ -47,11 +47,30 @@ export class Engine {
       this.ctx = new AC({ latencyHint: 'interactive' });
       this.master = this.ctx.createGain();
       this.master.gain.value = 0.8;
-      const lim = this.ctx.createDynamicsCompressor();
-      lim.threshold.value = -3; lim.ratio.value = 12; lim.attack.value = 0.002; lim.release.value = 0.15;
-      this.master.connect(lim).connect(this.ctx.destination);
+      // Output stage: no clean limiter — like the hardware, a hot mix saturates and then clips.
+      const sat = this.ctx.createWaveShaper();
+      const N = 4096, curve = new Float32Array(N);
+      for (let i = 0; i < N; i++) {
+        const x = (i / (N - 1)) * 4 - 2, a = Math.abs(x);
+        curve[i] = a < 0.7 ? x : Math.sign(x) * Math.min(1, 0.7 + 0.3 * Math.tanh((a - 0.7) / 0.3));
+      }
+      sat.curve = curve;
+      sat.oversample = '2x';
+      const pre = this.ctx.createGain(); pre.gain.value = 0.5;  // curve spans ±2
+      const post = this.ctx.createGain(); post.gain.value = 1;
+      this.master.connect(pre).connect(sat).connect(post).connect(this.ctx.destination);
+      this.dspReady = false;
+      const ctxNow = this.ctx;
       this.workletReady = this.ctx.audioWorklet
-        ? this.ctx.audioWorklet.addModule(new URL('./lofi-worklet.js', import.meta.url)).catch(() => {})
+        ? this.ctx.audioWorklet.addModule(new URL('./lofi-worklet.js', import.meta.url)).then(() => {
+          if (this.ctx !== ctxNow) return;
+          // swap in the Octatrack-style filter / compressor now that their worklets exist
+          this.dspReady = true;
+          for (const c of this.chains) for (const slot of [1, 2]) {
+            const id = c[`fx${slot}Id`];
+            if (id === 4 || id === 24) this.setFx(c, slot, id);
+          }
+        }).catch(() => {})
         : Promise.resolve();
       this.recReady = this.ctx.audioWorklet
         ? this.ctx.audioWorklet.addModule(new URL('./rec-worklet.js', import.meta.url)).then(() => true, () => false)
@@ -277,6 +296,8 @@ export class Engine {
       for (let i = 12; i < 30; i++) p[i] = this.value(t, i, now);
       c.fx1.set(p.slice(18, 24), now);
       c.fx2.set(p.slice(24, 30), now);
+      if (c.fx1.setup) c.fx1.setup(tr.fx1Setup);
+      if (c.fx2.setup) c.fx2.setup(tr.fx2Setup);
       if (c.pan.pan) c.pan.pan.setTargetAtTime((p[16] - 64) / 64, now, 0.015);
       const part = this.part();
       let lvl = tr.level;

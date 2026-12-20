@@ -65,10 +65,13 @@ async function addSample(name, channels, slices) {
 async function freshProject(withDemo) {
   await store.clearAudio();
   audioCache.clear();
-  S.project = newProject([]);
+  S.project = newProject([], !withDemo);
   engine.project = S.project;
-  for (const k of factoryKit()) S.project.samples[await addSample(k.name, [k.data], k.slices)].lib = 'factory:' + k.name;
-  if (withDemo) { demoGroove(S.project); S.project.name = 'OCTATRICK DEMO'; }
+  if (withDemo) {
+    for (const k of factoryKit()) S.project.samples[await addSample(k.name, [k.data], k.slices)].lib = 'factory:' + k.name;
+    demoGroove(S.project);
+    S.project.name = 'OCTATRICK DEMO';
+  }
   Object.assign(S, { bank: 0, pattern: 0, track: 0, sel: null, scn: null, page: 0 });
   syncEngine();
   save();
@@ -607,7 +610,7 @@ function openMenu() {
     <button id="mExport">⇪ Export to Octatrack<small>Banks, parts, patterns, scenes, p-locks, samples + slices</small></button>
     <button id="mLibrary">♪ Sample library<small>All your samples, kept across projects · prelisten, import packs</small></button>
     <button id="mSamples">◉ Project samples<small>${S.project.samples.length} / 128 slots · record, slice, loop</small></button>
-    <button id="mNew">＋ New project<small>Start over with the factory kit</small></button>
+    <button id="mNew">＋ New project<small>Empty: no samples, no trigs — pick sounds from the library</small></button>
     <button id="mDemo">♫ Load demo project</button>
     <button id="mHelp">? How it works</button>
   </div>`);

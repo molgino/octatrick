@@ -118,9 +118,10 @@ export function paramName(tr, i) {
 
 export const PAGES = { SRC: 0, LFO: 6, AMP: 12, FX1: 18, FX2: 24 };
 
-export function newPart() {
+// assign: tracks start on slots 1–8 (like the Octatrack); false = no sample on any track
+export function newPart(assign = true) {
   return {
-    tracks: Array.from({ length: TRACKS }, (_, i) => newTrack(i)),
+    tracks: Array.from({ length: TRACKS }, (_, i) => newTrack(assign ? i : -1)),
     scenes: Array.from({ length: SCENES }, () => ({ tracks: Array.from({ length: TRACKS }, () => ({})), xlv: {} })),
     sceneA: 0,
     sceneB: 8,
@@ -142,21 +143,21 @@ export const SCALES = [
   { l: '1/2x', f: 0.5 }, { l: '1/4x', f: 0.25 }, { l: '1/8x', f: 0.125 },
 ];
 
-export function newBank() {
-  return { parts: Array.from({ length: PARTS }, newPart), patterns: Array.from({ length: PATTERNS }, newPattern) };
+export function newBank(assign = true) {
+  return { parts: Array.from({ length: PARTS }, () => newPart(assign)), patterns: Array.from({ length: PATTERNS }, newPattern) };
 }
 
 // A step: {kind:'trig'|'lock', cond, locks:{[paramIndex]:v, slot?:n}, micro:-23..23, count:1..8, slide:bool}
 export const newStep = (kind = 'trig') => ({ kind, cond: 0, locks: {}, micro: 0, count: 1, slide: false });
 
-export function newProject(samples) {
+export function newProject(samples, empty = false) {
   const banks = Array.from({ length: BANKS }, () => null);
-  banks[0] = newBank();
-  return { version: 2, name: 'NEW PROJECT', bpm: 120, samples, banks };
+  banks[0] = newBank(!empty);
+  return { version: 2, name: 'NEW PROJECT', bpm: 120, samples, banks, ...(empty ? { empty: true } : {}) };
 }
 
 export function ensureBank(p, b) {
-  if (!p.banks[b]) p.banks[b] = newBank();
+  if (!p.banks[b]) p.banks[b] = newBank(!p.empty);
   return p.banks[b];
 }
 

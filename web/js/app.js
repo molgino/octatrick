@@ -5,13 +5,16 @@ import {
   MACHINES, MACHINE_KEYS, MAX_SLOTS, PAGES, PARTS, SCALES, SCENES, TRACKS,
   AMP_SETUP, FX_SETUP, PICKUP_SETUP, SRC_SETUP,
   demoGroove, ensureBank, getParam, migrate, newPattern, newProject, newStep, normalizeSample, paramInfo, paramName,
-  setFxType, setParam,
+  setFxType, setParam, REC_BASE, REC_SOURCES, REC_TRIG, QUANT_MODES, sampleAt,
 } from './model.js';
 import { openEditor } from './editor.js';
 import * as store from './store.js';
 import { decodeTo44k, startRecording, trimSilence } from './importer.js';
 import { buildExport, encodeWav, otName } from './export.js';
 import * as lib from './library.js';
+
+// Shown in the menu so you can check which version is running
+const BUILD = '2026-12-20 · v7';
 
 const $ = id => document.getElementById(id);
 const engine = new Engine();
@@ -91,7 +94,7 @@ async function boot() {
   if (p) {
     S.project = p;
     engine.project = p;
-    for (const s of p.samples) {
+    for (const s of [...p.samples, ...p.rec.filter(Boolean)]) {
       const ch = await channelsFor(s.id);
       if (ch) engine.setBuffer(s.id, ch);
     }
@@ -101,16 +104,25 @@ async function boot() {
   }
   syncEngine();
   engine.onPatternChange = (b, i) => { S.bank = b; S.pattern = i; S.sel = null; renderAll(); };
+  engine.onRecorded = (n, ch) => storeRecording(n, ch).catch(e => toast('Recording failed: ' + e.message));
+  engine.onRecState = () => { renderTracks(); if (S.tab === 'REC' && !S.setup) renderPageExtra(); };
+  engine.onRecTrig = (t, time) => {
+    const set = engine.track(t).rec;
+    // a sequenced recording with RLEN MAX records one pattern length
+    const len = set.rlen >= 64 ? engine.pattern().length : null;
+    recStart(t, time, len);
+  };
   buildStatic();
   renderAll();
   requestAnimationFrame(frame);
+  window.octatrick = { S, engine }; // for debugging from the console
 }
 
 // ---------- rendering ----------
 function buildStatic() {
   $('condSel').innerHTML = CONDITIONS.map(c => `<option value="${c.id}">${c.id === 0 ? 'NO COND' : c.label}</option>`).join('');
   $('countSel').innerHTML = [1, 2, 3, 4, 5, 6, 7, 8].map(n => `<option value="${n}">${n}×</option>`).join('');
-  $('tabs').innerHTML = ['SRC', 'AMP', 'LFO', 'FX1', 'FX2', 'MIX'].map(t => `<button data-tab="${t}">${t}</button>`).join('');
+  $('tabs').innerHTML = ['SRC', 'AMP', 'LFO', 'FX1', 'FX2', 'MIX', 'REC'].map(t => `<button data-tab="${t}">${t}</button>`).join('');
   $('pages').innerHTML = [0, 1, 2, 3].map(i => `<button data-page="${i}">${i + 1}</button>`).join('');
   $('tracks').innerHTML = Array.from({ length: TRACKS }, (_, i) => `<button data-track="${i}"><b>T${i + 1}</b><small></small></button>`).join('');
   $('grid').innerHTML = Array.from({ length: 16 }, (_, i) => `<button class="step" data-step="${i}"><span class="n"></span><span class="c"></span></button>`).join('');
@@ -144,8 +156,8 @@ function trackLabel(t) {
   if (t.machine === 'thru') return 'THRU';
   if (t.machine === 'neighbor') return 'NEIGHB';
   if (t.machine === 'pickup') return 'PICKUP';
-  const s = S.project.samples[t.sample];
-  return s ? s.name : '—';
+  const s = sampleAt(S.project, t.sample);
+  return t.sample >= REC_BASE ? `R${t.sample - REC_BASE + 1}${s ? '' : ' (empty)'}` : s ? s.name : '—';
 }
 
 function renderTracks() {
@@ -154,6 +166,7 @@ function renderTracks() {
     b.classList.toggle('on', i === S.track);
     b.classList.toggle('muted', t.mute);
     b.classList.toggle('scnmode', !!S.scn);
+    b.classList.toggle('recording', engine.recState(i) === 'rec');
     b.querySelector('small').textContent = trackLabel(t);
   });
 }
@@ -171,6 +184,7 @@ function renderGrid() {
     }
     if (i >= len) b.classList.add('beyond');
     if (S.sel === i) b.classList.add('sel');
+    if (patTrack().rec && patTrack().rec[i]) b.classList.add('rectrig');
     b.querySelector('.n').textContent = i + 1;
     const tags = [];
     if (st && st.cond) tags.push(COND_BY_ID[st.cond].label);
@@ -194,6 +208,7 @@ function renderStepbar() {
   $('microVal').textContent = microLabel(st ? st.micro || 0 : 0);
   $('countSel').value = String(st ? st.count || 1 : 1);
   $('slideBtn').classList.toggle('on', !!(st && st.slide));
+  $('recTrigBtn').classList.toggle('on', !!(patTrack().rec && patTrack().rec[S.sel]));
 }
 const microLabel = n => (n === 0 ? '0' : `${n > 0 ? '+' : '−'}${Math.abs(n)}/384`);
 
@@ -207,7 +222,7 @@ function renderScenes() {
 }
 
 function sliceCount(t) {
-  const s = S.project.samples[t.sample];
+  const s = sampleAt(S.project, t.sample);
   return s && s.slices ? s.slices.length : 0;
 }
 
@@ -222,13 +237,13 @@ function renderPageExtra() {
     const sampleMachine = t.machine === 'flex' || t.machine === 'static';
     let sampleBtn = '';
     if (sampleMachine) {
-      const s = S.project.samples[t.sample];
-      const lock = st && st.locks.slot !== undefined ? S.project.samples[st.locks.slot] : null;
+      const s = sampleAt(S.project, t.sample);
+      const lock = st && st.locks.slot !== undefined ? sampleAt(S.project, st.locks.slot) : null;
       sampleBtn = `<button id="pickSample">${S.sel !== null
-        ? `SAMPLE LOCK: ${lock ? `${st.locks.slot + 1}: ${esc(lock.name)}` : 'none'}`
-        : s ? `${t.sample + 1}: ${esc(s.name)}` : 'Choose sample…'}</button>`;
+        ? `SAMPLE LOCK: ${st && st.locks.slot !== undefined ? `${slotLabel(st.locks.slot)}: ${esc(lock ? lock.name : 'empty')}` : 'none'}`
+        : t.sample >= 0 ? `${slotLabel(t.sample)}: ${esc(s ? s.name : 'empty')}` : 'Choose sample…'}</button>`;
     }
-    const smp = S.project.samples[st && st.locks.slot !== undefined ? st.locks.slot : t.sample];
+    const smp = sampleAt(S.project, st && st.locks.slot !== undefined ? st.locks.slot : t.sample);
     box.innerHTML = `<div class="r">${sel('machineSel', MACHINE_KEYS.map(k => [k, MACHINES[k].label]), t.machine, S.sel !== null || S.scn ? 'disabled' : '')}
         ${sampleMachine ? `<button id="editSample" ${smp ? '' : 'disabled'}>✂ EDIT</button>` : ''}</div>
       ${sampleBtn ? `<div class="r">${sampleBtn}</div>` : ''}
@@ -250,6 +265,9 @@ function renderPageExtra() {
     const types = slot === 1 ? FX1_TYPES : FX2_TYPES;
     box.innerHTML = `<div class="r">${sel('fxSel', types.map(id => [id, FX[id].name]), t[`fx${slot}`], S.sel !== null || S.scn ? 'disabled' : '')}</div>
       ${S.setup ? '' : `<p class="setupline"><small>Tap ${S.tab} again for the effect's setup page</small></p>`}`;
+  } else if (S.tab === 'REC') {
+    box.innerHTML = S.setup ? '' : recPageHtml();
+    drawRecWave();
   } else if (S.tab === 'MIX') {
     box.innerHTML = `<div class="r"><button id="muteBtn" class="toggle key ${t.mute ? 'on' : ''}">${t.mute ? 'MUTED' : 'MUTE'}</button>
       <button id="patSettings">Pattern: length, scale, swing…</button></div>`;
@@ -263,6 +281,7 @@ function renderParams() {
   const sc = editScene();
   let html = '';
   if (S.setup) { $('sliders').innerHTML = setupHtml(t); return; }
+  if (S.tab === 'REC') { $('sliders').innerHTML = ''; return; }
   if (S.tab === 'MIX') {
     const xlv = sc ? sc.xlv[S.track] : undefined;
     const v = sc ? (xlv ?? t.level) : t.level;
@@ -298,6 +317,10 @@ function setupHtml(t) {
     items = defs.map((d, i) => (d ? [`fx:${slot}:${i}`, d, t[`fx${slot}Setup`][i]] : null)).filter(Boolean);
     if (!items.length) note = `${FX[t[`fx${slot}`]].name} has no setup parameters.`;
   } else if (S.tab === 'LFO') note = 'Destination, waveform, multiplier and trig mode for each LFO are above.';
+  else if (S.tab === 'REC') {
+    items = REC_SETUP.map(d => [`rec:${d.k}`, d, d.get ? d.get(t.rec) : t.rec[d.k]]);
+    note = 'Recording setup is stored in the part and exported. QPL and the INAB/INCD routing are used on the Octatrack only.';
+  }
   const ctl = ([key, d, v]) => d.opts
     ? `<label class="sprm"><span>${d.l}</span><select data-setup="${key}">${d.opts.map((o, i) => `<option value="${i}" ${i === v ? 'selected' : ''}>${o}</option>`).join('')}</select>${d.help ? `<small>${esc(d.help)}</small>` : ''}</label>`
     : `<label class="sprm"><span>${d.l} <b>${v}</b></span><input type="range" min="0" max="${d.range}" value="${v}" data-setup="${key}">${d.help ? `<small>${esc(d.help)}</small>` : ''}</label>`;
@@ -316,6 +339,14 @@ function applySetup(el) {
     } else t[a] = v;
   } else if (kind === 'amp') t.ampSetup[Number(a)] = v;
   else if (kind === 'fx') t[`fx${a}Setup`][Number(b)] = v;
+  else if (kind === 'rec') {
+    const d = REC_SETUP.find(x => x.k === a);
+    if (d.set) d.set(t.rec, v); else t.rec[a] = v;
+    const lbl = el.parentElement.querySelector('b');
+    if (lbl) lbl.textContent = d.fmt ? d.fmt(t.rec) : String(v);
+    save();
+    return;
+  }
   const lbl = el.parentElement.querySelector('b');
   if (lbl) lbl.textContent = String(v);
   save();
@@ -370,7 +401,11 @@ function longPress(el, selector, onTap, onHold, ms = 380) {
 }
 
 function bind() {
-  document.addEventListener('pointerdown', () => engine.ensure(), { passive: true });
+  // audio unlock / iOS recovery after the app was in the background
+  for (const ev of ['pointerdown', 'touchend', 'click', 'keydown']) document.addEventListener(ev, () => engine.wake(), { passive: true, capture: true });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') engine.checkAlive(); else save(); });
+  window.addEventListener('pageshow', () => engine.checkAlive());
+  engine.onRebuild = () => { if (LIB.previewer) { LIB.previewer.stop(); LIB.previewer = null; } renderHeader(); };
 
   $('playBtn').onclick = () => {
     if (engine.playing) engine.stop();
@@ -458,6 +493,12 @@ function bind() {
     save();
   };
   $('microIn').onchange = () => renderGrid();
+  $('recTrigBtn').onclick = () => {
+    const pt = patTrack();
+    if (!pt.rec) pt.rec = {};
+    if (pt.rec[S.sel]) delete pt.rec[S.sel]; else pt.rec[S.sel] = 1;
+    renderStepbar(); renderGrid(); save();
+  };
   $('slideBtn').onclick = () => { const st = curStep(); if (st) { st.slide = !st.slide; renderStepbar(); renderGrid(); save(); } };
   $('clrLocks').onclick = () => { const st = curStep(); if (st) { st.locks = {}; renderAll(); save(); } };
 
@@ -561,6 +602,7 @@ function bind() {
     save(); renderParams();
   });
 
+  bindRec();
   $('sheetClose').onclick = closeSheet;
   $('sheet').addEventListener('click', e => { if (e.target.id === 'sheet') closeSheet(); });
 }
@@ -676,7 +718,8 @@ function openMenu() {
     <button id="mNew">＋ New project<small>Empty: no samples, no trigs — pick sounds from the library</small></button>
     <button id="mDemo">♫ Load demo project</button>
     <button id="mHelp">? How it works</button>
-  </div>`);
+  </div>
+  <p class="note">Octatrick build ${BUILD}</p>`);
   $('mExport').onclick = openExport;
   $('mSamples').onclick = () => openSamples(false);
   $('mLibrary').onclick = () => openLibrary(false);
@@ -700,6 +743,7 @@ function openHelp() {
     <p><b>Scenes</b>: pick scene A and B, then move the <b>crossfader</b>. Tap <b>SCN</b> to edit scene A (again for B): sliders then lock values into the scene (purple); MIX › LEVEL sets the scene volume (XLV).</p>
     <p><b>Setup pages</b>: tap the active page (SRC, AMP, LFO, FX1, FX2) again — like double-pressing it on the Octatrack — for its SETUP: LOOP, SLIC, LEN, RATE, TSTR, TSNS; AMP envelope; LFO destinations; effect setups.</p>
     <p><b>Audio editor</b> (✂ EDIT on SRC, or ✂ in Project samples): TRIM start/end/loop point, SLICE (grid, add, delete, auto, drag markers), ATTRIBUTES (loop mode, timestretch, trig quant, gain, original tempo).</p>
+    <p><b>REC</b> page: record the mic, a track or MAIN (resampling) into the track's buffer R1–R8. USE plays it, SAVE keeps it (project + library). Recorder trigs: select a step, tap ● REC in the step bar. Tap REC again for REC SETUP.</p>
     <p><b>Sample library</b> (☰ › Sample library, or the sample button on SRC): import files, folders or ZIP packs once; tap a sample to prelisten, <b>USE</b> to put it on the track.</p>
     <p><b>FILL</b>: hold while playing. Pattern settings (length, per-track mode, scale, swing): tap the length button.</p>
     <p><b>Export</b> writes a complete Octatrack project to a ZIP. Octatrick's sound engine is an approximation of the Octatrack, so effects sound similar, not identical.</p>
@@ -716,6 +760,10 @@ function openSamples(assign) {
     <div class="row"><button id="sAdd">＋ Import audio</button><button id="sRec">● Record</button></div>
     <input type="file" id="sFile" accept="audio/*,.wav,.aif,.aiff,.mp3,.m4a,.flac,.ogg" multiple hidden>
     ${lockMode ? '<div class="row"><button id="sNoLock">No sample lock (use track sample)</button></div>' : ''}
+    ${assign && S.project.rec.some(Boolean) ? `<ul class="samples recbufs">${S.project.rec.map((r, n) => (r ? `
+      <li class="${REC_BASE + n === cur ? 'cur' : ''}" data-r="${n}"><span class="slot">R${n + 1}</span>
+        <span class="nm">Recorder buffer ${n + 1}<small>${(r.frames / 44100).toFixed(2)} s · temporary until saved</small></span>
+        <button data-ract="play" aria-label="Preview">▶</button><button data-ract="use">USE</button></li>` : '')).join('')}</ul>` : ''}
     <ul class="samples">${S.project.samples.map((s, i) => `
       <li class="${i === cur ? 'cur' : ''}" data-i="${i}">
         <span class="slot">${i + 1}</span>
@@ -769,7 +817,15 @@ function openSamples(assign) {
     save(); closeSheet(); renderAll();
   };
 
-  body.querySelector('.samples').addEventListener('click', e => {
+  const rb = body.querySelector('.recbufs');
+  if (rb) rb.addEventListener('click', e => {
+    const li = e.target.closest('li'), act = e.target.dataset.ract;
+    if (!li || !act) return;
+    const i = REC_BASE + Number(li.dataset.r);
+    if (act === 'play') engine.previewSample(i);
+    if (act === 'use') { assignSample(i, lockMode); closeSheet(); renderAll(); }
+  });
+  body.querySelector('.samples:not(.recbufs)').addEventListener('click', e => {
     const li = e.target.closest('li');
     const act = e.target.dataset.act;
     if (!li || !act || act === 'slices') return;
@@ -1046,8 +1102,145 @@ async function openLibrary(assign) {
   }
 }
 
+// ---------- track recorders (REC page) ----------
+const RLEN_OPTS = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 63, 64];
+const QOPTS = QUANT_MODES.map(([v, l]) => [v, v === 255 ? 'OFF' : v === 0 ? 'PLEN' : l]);
+const optIdx = (list, v) => Math.max(0, list.findIndex(x => (Array.isArray(x) ? x[0] : x) === v));
+const REC_SETUP = [
+  { k: 'src', l: 'SOURCE', opts: REC_SOURCES.map(x => x[1]), get: r => optIdx(REC_SOURCES, r.src), set: (r, v) => { r.src = REC_SOURCES[v][0]; },
+    help: 'What the recorder hears: the mic, a track\'s output (resampling) or the main mix' },
+  { k: 'rlen', l: 'RLEN', opts: RLEN_OPTS.map(n => (n === 64 ? 'MAX' : `${n} st`)), get: r => optIdx(RLEN_OPTS, r.rlen), set: (r, v) => { r.rlen = RLEN_OPTS[v]; },
+    help: 'Recording length in steps. MAX: until you stop it (up to 60 s); a recorder trig then records one pattern length' },
+  { k: 'trig', l: 'TRIG', opts: REC_TRIG, help: 'HOLD records while you hold ● REC' },
+  { k: 'loop', l: 'LOOP', opts: ['OFF', 'ON'], help: 'Recordings play looped' },
+  { k: 'qrec', l: 'QREC', opts: QOPTS.map(x => x[1]), get: r => optIdx(QOPTS, r.qrec), set: (r, v) => { r.qrec = QOPTS[v][0]; },
+    help: 'While playing, manual recordings start on this step grid' },
+  { k: 'qpl', l: 'QPL', opts: QOPTS.map(x => x[1]), get: r => optIdx(QOPTS, r.qpl), set: (r, v) => { r.qpl = QOPTS[v][0]; },
+    help: 'Quantized manual playback (Octatrack only)' },
+  { k: 'fin', l: 'FIN', range: 16, help: 'Fade-in in steps' },
+  { k: 'fout', l: 'FOUT', range: 16, help: 'Fade-out in steps' },
+];
+const slotLabel = i => (i >= REC_BASE ? `R${i - REC_BASE + 1}` : String(i + 1));
+const recHold = { up: false };
+
+function recPageHtml() {
+  const n = S.track, t = trk(), r = S.project.rec[n], set = t.rec;
+  const state = engine.recState(n);
+  const st = S.sel !== null;
+  const srcLabel = REC_SOURCES[optIdx(REC_SOURCES, set.src)][1];
+  const status = state === 'rec' ? '● recording…' : r ? `${(r.frames / 44100).toFixed(2)} s · ${r.channels === 2 ? 'stereo' : 'mono'}` : 'empty';
+  return `<div class="recbox">
+      <div class="recwave"><canvas id="recCv"></canvas><span class="recst"><b>R${n + 1}</b> ${status}</span></div>
+      <div class="r">
+        <button id="recBtn" class="key recbtn ${state === 'rec' ? 'on' : ''}">${state === 'rec' ? '■ STOP' : set.trig === 2 ? '● HOLD' : '● REC'}</button>
+        <button id="recPlay" ${r ? '' : 'disabled'}>▶</button>
+        <button id="recUse">${st ? `LOCK R${n + 1}` : `USE R${n + 1}`}</button>
+        <button id="recSave" ${r ? '' : 'disabled'}>SAVE</button>
+      </div>
+      <div class="r">${sel('recSrc', REC_SOURCES.map(([v, l], i) => [i, `SRC ${l}`]), optIdx(REC_SOURCES, set.src))}
+        ${sel('recLen', RLEN_OPTS.map((v, i) => [i, `RLEN ${v === 64 ? 'MAX' : v}`]), optIdx(RLEN_OPTS, set.rlen))}</div>
+      <p class="setupline">TRIG ${REC_TRIG[set.trig]} · QREC ${QOPTS[optIdx(QOPTS, set.qrec)][1]} · LOOP ${set.loop ? 'ON' : 'OFF'} · FIN ${set.fin} · FOUT ${set.fout} <small>— tap REC again for setup</small></p>
+      <p class="note">Records ${esc(srcLabel)} into buffer R${n + 1}. Use a track or MAIN as source to resample. Sequenced recording: select a step and tap ● in the step bar. SAVE copies the buffer into the project pool and Library › Recordings.</p>
+    </div>`;
+}
+
+function drawRecWave() {
+  const cv = $('recCv');
+  if (!cv) return;
+  const r = S.project.rec[S.track];
+  const w = cv.clientWidth || 300, h = cv.clientHeight || 56, dpr = window.devicePixelRatio || 1;
+  cv.width = w * dpr; cv.height = h * dpr;
+  const g = cv.getContext('2d');
+  g.scale(dpr, dpr);
+  g.clearRect(0, 0, w, h);
+  if (!r) return;
+  const ch = audioCache.get(r.id);
+  if (!ch) { channelsFor(r.id).then(c => { if (c) drawRecWave(); }); return; }
+  g.fillStyle = '#e0533d';
+  const d = ch[0], step = Math.max(1, Math.floor(d.length / w));
+  for (let x = 0; x < w; x++) {
+    let m = 0;
+    for (let i = x * step, e = Math.min(d.length, i + step); i < e; i += 8) for (const c of ch) m = Math.max(m, Math.abs(c[i]));
+    const y = Math.max(0.5, Math.min(1, m) * h / 2);
+    g.fillRect(x, h / 2 - y, 1, y * 2);
+  }
+}
+
+async function recStart(n, at = null, lenSteps = null) {
+  try { await engine.recStart(n, at, lenSteps); } catch (err) { toast('Cannot record: ' + err.message); }
+}
+
+async function storeRecording(n, ch) {
+  if (!ch[0].length) { toast('Nothing recorded'); return; }
+  const old = S.project.rec[n];
+  const id = `rec${n + 1}-${uid()}`;
+  await store.saveAudio(id, ch);
+  audioCache.set(id, ch);
+  engine.setBuffer(id, ch);
+  if (old) { store.deleteAudio(old.id).catch(() => {}); audioCache.delete(old.id); engine.buffers.delete(old.id); }
+  const set = engine.track(n).rec;
+  S.project.rec[n] = normalizeSample({ id, name: `R${n + 1}`, frames: ch[0].length, channels: ch.length, slices: [], loopMode: set.loop ? 1 : 0 });
+  save();
+  renderTracks();
+  if (S.tab === 'REC' && !S.setup) renderPageExtra();
+  toast(`R${n + 1}: ${(ch[0].length / 44100).toFixed(2)} s recorded`);
+}
+
+async function saveRecording(n) {
+  const r = S.project.rec[n];
+  if (!r) { toast('Record something first'); return; }
+  const ch = await channelsFor(r.id);
+  const stamp = new Date().toTimeString().slice(0, 8).replace(/:/g, '');
+  const name = `${S.project.name.slice(0, 14)} R${n + 1} ${stamp}`;
+  const i = await addSample(name, ch);
+  S.project.samples[i].loopMode = r.loopMode;
+  try {
+    const m = await lib.addDecoded(name, ch, encodeWav(ch).buffer, 'Recordings');
+    S.project.samples[i].lib = m.id;
+  } catch (err) { toast('Saved to the project, but not the library: ' + err.message); }
+  save();
+  toast(`Saved as slot ${i + 1} and in Library › Recordings`);
+}
+
+function bindRec() {
+  const box = $('pageExtra');
+  box.addEventListener('pointerdown', e => {
+    if (!e.target.closest('#recBtn')) return;
+    const n = S.track;
+    if (trk().rec.trig !== 2) return; // HOLD only
+    recHold.up = false;
+    const stop = () => { recHold.up = true; engine.recStop(n); document.removeEventListener('pointerup', stop); document.removeEventListener('pointercancel', stop); };
+    document.addEventListener('pointerup', stop);
+    document.addEventListener('pointercancel', stop);
+    recStart(n).then(() => { if (recHold.up) engine.recStop(n); });
+  });
+  box.addEventListener('click', e => {
+    const n = S.track;
+    if (e.target.closest('#recBtn')) {
+      if (trk().rec.trig === 2) return;
+      if (engine.recState(n) === 'rec') engine.recStop(n); else recStart(n);
+    }
+    if (e.target.closest('#recPlay')) engine.previewSample(REC_BASE + n);
+    if (e.target.closest('#recUse')) {
+      assignSample(REC_BASE + n, S.sel !== null);
+      toast(S.sel !== null ? `Step ${S.sel + 1} plays R${n + 1}` : `T${n + 1} now plays recorder buffer R${n + 1}`);
+      renderAll();
+    }
+    if (e.target.closest('#recSave')) saveRecording(n).catch(err => toast('Could not save: ' + err.message));
+  });
+  box.addEventListener('change', e => {
+    const set = trk().rec;
+    if (e.target.id === 'recSrc') set.src = REC_SOURCES[Number(e.target.value)][0];
+    else if (e.target.id === 'recLen') set.rlen = RLEN_OPTS[Number(e.target.value)];
+    else return;
+    if (set.src === 'in') engine.enableInput().catch(err => toast('Microphone not available: ' + err.message));
+    save(); renderPageExtra();
+  });
+}
+
 // Audio editor for project sample i; back() reopens where we came from
 function editSample(i, back) {
+  if (i >= REC_BASE) { toast('Recorder buffers are temporary — SAVE the recording on the REC page, then edit it'); return; }
   if (i < 0 || !S.project.samples[i]) { toast('No sample on this track'); return; }
   openEditor(i, S.project, {
     openSheet, engine, channelsFor, save, toast,
@@ -1077,7 +1270,7 @@ function assignSample(i, lockMode) {
     const t = trk();
     t.sample = i;
     if (t.machine !== 'flex' && t.machine !== 'static') t.machine = 'flex';
-    t.sliceMode = (S.project.samples[i].slices || []).length > 0;
+    t.sliceMode = ((sampleAt(S.project, i) || {}).slices || []).length > 0;
     setParam(t, 1, 0);
   }
   save();
@@ -1088,7 +1281,7 @@ async function deleteSample(i) {
   S.project.samples.splice(i, 1);
   await store.deleteAudio(s.id);
   audioCache.delete(s.id);
-  const fix = v => (v === i ? -1 : v > i ? v - 1 : v);
+  const fix = v => (v >= REC_BASE ? v : v === i ? -1 : v > i ? v - 1 : v);
   forEachTrack(t => { t.sample = fix(t.sample); });
   for (const b of S.project.banks) if (b) for (const p of b.patterns) for (const tr of p.tracks) for (const st of Object.values(tr.steps)) {
     if (st.locks && st.locks.slot !== undefined) {
@@ -1136,5 +1329,11 @@ bind();
 boot().catch(e => { console.error(e); toast('Startup failed: ' + e.message, 10000); });
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
-  navigator.serviceWorker.register('sw.js').catch(() => {});
+  // when a new version takes over, reload once so the new code runs right away
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hadController && !reloaded) { reloaded = true; save(); setTimeout(() => location.reload(), 300); }
+  });
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => {});
 }

@@ -39,6 +39,8 @@ fn main() {
                 println!("    amp setup: {:?}", part.audio_track_params_setup.iter().map(|s| (s.amp.amp, s.amp.sync, s.amp.atck, s.amp.fx1, s.amp.fx2)).collect::<Vec<_>>());
                 let f = &part.audio_track_params_setup[0].fx2;
                 println!("    T1 fx2 setup: {:?}", (f.setting1, f.setting2, f.setting3, f.setting4, f.setting5, f.setting6));
+                let rs = part.recorder_setup.iter().map(|r| (r.src.in_ab, r.src.rlen, r.src.trig, r.src.src3, r.src.xloop, r.proc.qrec, r.proc.fin)).collect::<Vec<_>>();
+                println!("    rec setup (inab,rlen,trig,src3,loop,qrec,fin): {rs:?}");
             }
         }
         for (pi, pat) in bank.patterns.iter().enumerate() {

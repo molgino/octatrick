@@ -92,13 +92,29 @@ export function zip(files) {
 export async function buildExport(project, loadChannels) {
   await wasm();
   const dir = otName(project.name);
-  if (project.samples.length > MAX_SLOTS) throw new Error(`Max ${MAX_SLOTS} samples (Flex slots).`);
+  // Recorder buffers (index 128..135) used by tracks or sample locks are exported as extra
+  // sample slots, because the Octatrack does not keep recorder buffers in a project.
+  const recUsed = new Set();
+  for (const b of project.banks) if (b) {
+    for (const part of b.parts) for (const t of part.tracks) {
+      if (t.sample >= 128 && (t.machine === 'flex' || t.machine === 'static')) recUsed.add(t.sample - 128);
+    }
+    for (const p of b.patterns) for (const tr of p.tracks) for (const st of Object.values(tr.steps)) {
+      if (st.locks && st.locks.slot >= 128) recUsed.add(st.locks.slot - 128);
+    }
+  }
+  const recBufs = (project.rec || []).map((r, n) => (r && recUsed.has(n) ? { ...r, name: `${project.name} R${n + 1}`, recIndex: n } : null)).filter(Boolean);
+  const all = [...project.samples, ...recBufs];
+  if (all.length > MAX_SLOTS) throw new Error(`Max ${MAX_SLOTS} samples (Flex slots) — used recorder buffers count too.`);
+  const recMap = new Map(recBufs.map((r, k) => [128 + r.recIndex, project.samples.length + k]));
+  // static machines can't play recorder buffers: an unsaved, empty buffer falls back to slot 1
+  const mapSlot = (v, isStatic) => (v < 128 ? v : recMap.has(v) ? recMap.get(v) : isStatic ? 0 : v);
 
   const files = [];
   const used = new Set();
   const slots = [];
-  for (let i = 0; i < project.samples.length; i++) {
-    const s = project.samples[i];
+  for (let i = 0; i < all.length; i++) {
+    const s = all[i];
     let base = fileBase(s.name), n = 2;
     while (used.has(base)) base = `${fileBase(s.name)}_${n++}`;
     used.add(base);
@@ -131,7 +147,9 @@ export async function buildExport(project, loadChannels) {
         scenes: part.scenes.map(sc => ({ tracks: sc.tracks, xlv: sc.xlv })),
         tracks: part.tracks.map(t => ({
           machine: machineId[t.machine],
-          slot: Math.max(0, Math.min(127, t.sample < 0 ? 0 : t.sample)),
+          slot: t.sample < 0 ? 0 : mapSlot(t.sample, t.machine === 'static'),
+          rec_src: recSrc(t.rec),
+          rec_proc: t.rec ? [t.rec.fin, t.rec.fout, 0, t.rec.qrec, t.rec.qpl, 0] : [0, 0, 0, 255, 255, 0],
           slice: !!t.sliceMode,
           len_mode: t.lenMode || 0,
           loop_setup: t.loop ?? 1, rate_setup: t.rateMode || 0, tstr: t.tstr ?? 1, tsns: t.tsns ?? 64,
@@ -149,7 +167,7 @@ export async function buildExport(project, loadChannels) {
         tracks: p.tracks.map(tr => ({
           len: tr.len, scale: tr.scale,
           steps: Object.entries(tr.steps).map(([i, st]) => ({
-            i: Number(i), kind: st.kind, cond: st.cond || 0, locks: st.locks || {},
+            i: Number(i), kind: st.kind, cond: st.cond || 0, locks: fixLocks(st.locks || {}, mapSlot),
             micro: st.micro || 0, count: st.count || 1, slide: !!st.slide,
           })),
         })),
@@ -162,6 +180,20 @@ export async function buildExport(project, loadChannels) {
   for (const [path, bytes] of out) files.push([path, bytes]);
   files.push([`${dir}_README.txt`, new TextEncoder().encode(readme(dir, project))]);
   return { dir, blob: zip(files), count: files.length };
+}
+
+// Recorder setup 1 [INAB, INCD, RLEN, TRIG, SRC3, LOOP]. SRC3: 0 off, 1..8 T1..T8, 9 MAIN
+// (our reading of the format; INPUT records inputs A+B and C+D).
+function recSrc(r) {
+  if (!r) return [1, 1, 64, 0, 0, 1];
+  const input = r.src === 'in';
+  const src3 = input ? 0 : r.src === 'main' ? 9 : Number(r.src) + 1;
+  return [input ? 1 : 0, input ? 1 : 0, r.rlen, r.trig, src3, r.loop ? 1 : 0];
+}
+
+function fixLocks(locks, mapSlot) {
+  if (locks.slot === undefined || locks.slot < 128) return locks;
+  return { ...locks, slot: mapSlot(locks.slot, false) };
 }
 
 function readme(dir, p) {
@@ -182,6 +214,9 @@ function readme(dir, p) {
     '- Parts: machines (Flex/Static/Thru/Neighbor), all SRC/AMP/LFO/FX1/FX2 values, FX types,',
     '  LFO setup (destination, wave, multiplier, trig mode), track levels, 16 scenes + XLV',
     '- Flex and Static sample slots 1..N with slice markers (markers.work) and .ot files',
+    '- Recording setup per track (source, RLEN, TRIG, LOOP, QREC, QPL, FIN, FOUT). Recorder buffers',
+    '  that tracks play are exported as normal sample slots after your samples. Recorder trigs are',
+    '  not exported (their format is not known yet) - place them again on the Octatrack.',
     '',
     'Note: Octatrick previews sounds with its own engine, so filter/envelope settings will sound',
     'close to, but not identical with, the Octatrack. Keep a backup of your CF card before copying.',

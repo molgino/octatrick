@@ -3,11 +3,13 @@ import { factoryKit } from './kit.js';
 import {
   BANK_LETTERS, CONDITIONS, COND_BY_ID, FX, FX1_TYPES, FX2_TYPES, LFO_MULTS, LFO_TRIGS, LFO_WAVES,
   MACHINES, MACHINE_KEYS, MAX_SLOTS, PAGES, PARTS, SCALES, SCENES, TRACKS,
-  demoGroove, ensureBank, getParam, migrate, newPattern, newProject, newStep, paramInfo, paramName,
+  AMP_SETUP, FX_SETUP, PICKUP_SETUP, SRC_SETUP,
+  demoGroove, ensureBank, getParam, migrate, newPattern, newProject, newStep, normalizeSample, paramInfo, paramName,
   setFxType, setParam,
 } from './model.js';
+import { openEditor } from './editor.js';
 import * as store from './store.js';
-import { decodeTo44k, gridSlices, startRecording, trimSilence } from './importer.js';
+import { decodeTo44k, startRecording, trimSilence } from './importer.js';
 import { buildExport, encodeWav, otName } from './export.js';
 import * as lib from './library.js';
 
@@ -23,6 +25,7 @@ const S = {
   page: 0,
   tab: 'SRC',
   sel: null,        // selected step (p-lock edit)
+  setup: false,     // showing the SETUP page of the current tab (double-tap a tab)
   scn: null,        // scene edit: 'A' | 'B' | null
   followPage: true,
   clipboard: null,
@@ -57,7 +60,7 @@ async function addSample(name, channels, slices) {
   await store.saveAudio(id, channels);
   audioCache.set(id, channels);
   engine.setBuffer(id, channels);
-  S.project.samples.push({ id, name, frames: channels[0].length, channels: channels.length, slices: slices || [] });
+  S.project.samples.push(normalizeSample({ id, name, frames: channels[0].length, channels: channels.length, slices: slices || [] }));
   save();
   return S.project.samples.length - 1;
 }
@@ -65,10 +68,13 @@ async function addSample(name, channels, slices) {
 async function freshProject(withDemo) {
   await store.clearAudio();
   audioCache.clear();
-  S.project = newProject([]);
+  S.project = newProject([], !withDemo);
   engine.project = S.project;
-  for (const k of factoryKit()) S.project.samples[await addSample(k.name, [k.data], k.slices)].lib = 'factory:' + k.name;
-  if (withDemo) { demoGroove(S.project); S.project.name = 'OCTATRICK DEMO'; }
+  if (withDemo) {
+    for (const k of factoryKit()) S.project.samples[await addSample(k.name, [k.data], k.slices)].lib = 'factory:' + k.name;
+    demoGroove(S.project);
+    S.project.name = 'OCTATRICK DEMO';
+  }
   Object.assign(S, { bank: 0, pattern: 0, track: 0, sel: null, scn: null, page: 0 });
   syncEngine();
   save();
@@ -126,7 +132,11 @@ function renderHeader() {
   $('playBtn').textContent = engine.playing ? '■' : '▶';
   const pages = Math.ceil(trackLen() / 16);
   [...$('pages').children].forEach((b, i) => { b.classList.toggle('on', i === S.page); b.classList.toggle('off', i >= pages); });
-  [...$('tabs').children].forEach(b => b.classList.toggle('on', b.dataset.tab === S.tab));
+  [...$('tabs').children].forEach(b => {
+    b.classList.toggle('on', b.dataset.tab === S.tab);
+    b.classList.toggle('setup', S.setup && b.dataset.tab === S.tab);
+    b.textContent = b.dataset.tab + (S.setup && b.dataset.tab === S.tab ? ' ⚙' : '');
+  });
 }
 
 function trackLabel(t) {
@@ -218,13 +228,16 @@ function renderPageExtra() {
         ? `SAMPLE LOCK: ${lock ? `${st.locks.slot + 1}: ${esc(lock.name)}` : 'none'}`
         : s ? `${t.sample + 1}: ${esc(s.name)}` : 'Choose sample…'}</button>`;
     }
+    const smp = S.project.samples[st && st.locks.slot !== undefined ? st.locks.slot : t.sample];
     box.innerHTML = `<div class="r">${sel('machineSel', MACHINE_KEYS.map(k => [k, MACHINES[k].label]), t.machine, S.sel !== null || S.scn ? 'disabled' : '')}
-        ${sampleMachine ? `<button id="sliceBtn" class="toggle key ${t.sliceMode ? 'on' : ''}">SLICE</button>
-        ${sel('lenModeSel', [[0, 'LEN OFF'], [1, 'LEN TIME']], t.lenMode || 0)}` : ''}</div>
+        ${sampleMachine ? `<button id="editSample" ${smp ? '' : 'disabled'}>✂ EDIT</button>` : ''}</div>
       ${sampleBtn ? `<div class="r">${sampleBtn}</div>` : ''}
+      ${sampleMachine && !S.setup ? `<p class="setupline">LOOP ${SRC_SETUP[0].opts[t.loop]} · SLIC ${t.sliceMode ? 'ON' : 'OFF'} · LEN ${SRC_SETUP[2].opts[t.lenMode || 0]} · RATE ${SRC_SETUP[3].opts[t.rateMode]} · TSTR ${SRC_SETUP[4].opts[t.tstr]} <small>— tap SRC again for setup</small></p>` : ''}
       ${t.machine === 'thru' ? '<p class="note">THRU plays the phone\'s microphone/input through this track\'s AMP and FX when a trig fires.</p>' : ''}
       ${t.machine === 'neighbor' ? '<p class="note">NEIGHBOR processes the previous track\'s output with this track\'s AMP and FX.</p>' : ''}
       ${t.machine === 'pickup' ? '<p class="note">PICKUP (looper) is exported to the Octatrack but not playable in Octatrick yet.</p>' : ''}`;
+  } else if (S.tab === 'LFO' && !S.setup) {
+    box.innerHTML = `<p class="setupline">${t.lfo.map((l, k) => `LFO${k + 1} → ${paramName(t, l.pmtr)}`).join(' · ')} <small>— tap LFO again for setup</small></p>`;
   } else if (S.tab === 'LFO') {
     const dests = Array.from({ length: 30 }, (_, i) => [i, paramName(t, i)]);
     box.innerHTML = [0, 1, 2].map(k => `<div class="r lfo"><span>LFO${k + 1}</span>
@@ -235,7 +248,8 @@ function renderPageExtra() {
   } else if (S.tab === 'FX1' || S.tab === 'FX2') {
     const slot = S.tab === 'FX1' ? 1 : 2;
     const types = slot === 1 ? FX1_TYPES : FX2_TYPES;
-    box.innerHTML = `<div class="r">${sel('fxSel', types.map(id => [id, FX[id].name]), t[`fx${slot}`], S.sel !== null || S.scn ? 'disabled' : '')}</div>`;
+    box.innerHTML = `<div class="r">${sel('fxSel', types.map(id => [id, FX[id].name]), t[`fx${slot}`], S.sel !== null || S.scn ? 'disabled' : '')}</div>
+      ${S.setup ? '' : `<p class="setupline"><small>Tap ${S.tab} again for the effect's setup page</small></p>`}`;
   } else if (S.tab === 'MIX') {
     box.innerHTML = `<div class="r"><button id="muteBtn" class="toggle key ${t.mute ? 'on' : ''}">${t.mute ? 'MUTED' : 'MUTE'}</button>
       <button id="patSettings">Pattern: length, scale, swing…</button></div>`;
@@ -248,6 +262,7 @@ function renderParams() {
   const st = S.sel !== null ? patTrack().steps[S.sel] : null;
   const sc = editScene();
   let html = '';
+  if (S.setup) { $('sliders').innerHTML = setupHtml(t); return; }
   if (S.tab === 'MIX') {
     const xlv = sc ? sc.xlv[S.track] : undefined;
     const v = sc ? (xlv ?? t.level) : t.level;
@@ -266,6 +281,44 @@ function renderParams() {
     }
   }
   $('sliders').innerHTML = html;
+}
+
+// SETUP pages: values live in the part (not lockable), like on the Octatrack
+function setupHtml(t) {
+  let items = [];
+  let note = '';
+  if (S.tab === 'SRC') {
+    if (t.machine === 'flex' || t.machine === 'static') items = SRC_SETUP.map(d => [`src:${d.k}`, d, d.k === 'sliceMode' ? (t.sliceMode ? 1 : 0) : t[d.k] ?? d.d]);
+    else if (t.machine === 'pickup') items = PICKUP_SETUP.map(d => [`src:${d.k}`, d, t[d.k] ?? d.d]);
+    else note = `${MACHINES[t.machine].label} has no setup parameters.`;
+  } else if (S.tab === 'AMP') items = AMP_SETUP.map((d, i) => [`amp:${i}`, d, t.ampSetup[i]]);
+  else if (S.tab === 'FX1' || S.tab === 'FX2') {
+    const slot = S.tab === 'FX1' ? 1 : 2;
+    const defs = FX_SETUP[t[`fx${slot}`]] || [];
+    items = defs.map((d, i) => (d ? [`fx:${slot}:${i}`, d, t[`fx${slot}Setup`][i]] : null)).filter(Boolean);
+    if (!items.length) note = `${FX[t[`fx${slot}`]].name} has no setup parameters.`;
+  } else if (S.tab === 'LFO') note = 'Destination, waveform, multiplier and trig mode for each LFO are above.';
+  const ctl = ([key, d, v]) => d.opts
+    ? `<label class="sprm"><span>${d.l}</span><select data-setup="${key}">${d.opts.map((o, i) => `<option value="${i}" ${i === v ? 'selected' : ''}>${o}</option>`).join('')}</select>${d.help ? `<small>${esc(d.help)}</small>` : ''}</label>`
+    : `<label class="sprm"><span>${d.l} <b>${v}</b></span><input type="range" min="0" max="${d.range}" value="${v}" data-setup="${key}">${d.help ? `<small>${esc(d.help)}</small>` : ''}</label>`;
+  return `<div class="setuphead">${S.tab} SETUP<small>tap ${S.tab} to go back</small></div>
+    <div class="setupgrid">${items.map(ctl).join('')}</div>${note ? `<p class="note">${note}</p>` : ''}`;
+}
+
+function applySetup(el) {
+  const t = trk();
+  const [kind, a, b] = el.dataset.setup.split(':');
+  const v = Number(el.value);
+  if (kind === 'src') {
+    if (a === 'sliceMode') {
+      if (v && !sliceCount(t)) toast('This sample has no slices yet — make them in the audio editor (✂ EDIT)');
+      t.sliceMode = !!v; setParam(t, 1, 0);
+    } else t[a] = v;
+  } else if (kind === 'amp') t.ampSetup[Number(a)] = v;
+  else if (kind === 'fx') t[`fx${a}Setup`][Number(b)] = v;
+  const lbl = el.parentElement.querySelector('b');
+  if (lbl) lbl.textContent = String(v);
+  save();
 }
 
 function sliderHtml(id, label, v, max, disp, o) {
@@ -421,11 +474,15 @@ function bind() {
 
   $('tabs').onclick = e => {
     const b = e.target.closest('[data-tab]');
-    if (b) { S.tab = b.dataset.tab; renderHeader(); renderParams(); }
+    if (!b) return;
+    if (b.dataset.tab === S.tab) S.setup = !S.setup && S.tab !== 'MIX';
+    else { S.tab = b.dataset.tab; S.setup = false; }
+    renderHeader(); renderParams();
   };
 
   // sliders
   $('sliders').addEventListener('input', e => {
+    if (e.target.dataset.setup) { applySetup(e.target); return; }
     const id = e.target.dataset.param;
     if (id === undefined) return;
     const v = Number(e.target.value);
@@ -452,7 +509,12 @@ function bind() {
     if (sc) e.target.parentElement.classList.add('sceneset');
     save();
   });
-  $('sliders').addEventListener('change', () => {
+  $('sliders').addEventListener('change', e => {
+    if (e.target.dataset.setup) {
+      applySetup(e.target);
+      if (!engine.playing) engine.preview(S.track, null);
+      return;
+    }
     renderGrid(); renderStepbar();
     if (!engine.playing && !S.scn && S.tab !== 'LFO') engine.preview(S.track, S.sel !== null ? patTrack().steps[S.sel] : null);
     renderParams();
@@ -470,6 +532,10 @@ function bind() {
   // page extras (machine, sample, slice, LFO setup, FX type, mute)
   $('pageExtra').addEventListener('click', e => {
     if (e.target.closest('#pickSample')) openLibrary(true);
+    if (e.target.closest('#editSample')) {
+      const st = S.sel !== null ? patTrack().steps[S.sel] : null;
+      editSample(st && st.locks.slot !== undefined ? st.locks.slot : trk().sample);
+    }
     if (e.target.closest('#sliceBtn')) {
       const t = trk();
       if (!t.sliceMode && !sliceCount(t)) toast('This sample has no slices yet — set them in SAMPLES');
@@ -607,7 +673,7 @@ function openMenu() {
     <button id="mExport">⇪ Export to Octatrack<small>Banks, parts, patterns, scenes, p-locks, samples + slices</small></button>
     <button id="mLibrary">♪ Sample library<small>All your samples, kept across projects · prelisten, import packs</small></button>
     <button id="mSamples">◉ Project samples<small>${S.project.samples.length} / 128 slots · record, slice, loop</small></button>
-    <button id="mNew">＋ New project<small>Start over with the factory kit</small></button>
+    <button id="mNew">＋ New project<small>Empty: no samples, no trigs — pick sounds from the library</small></button>
     <button id="mDemo">♫ Load demo project</button>
     <button id="mHelp">? How it works</button>
   </div>`);
@@ -632,6 +698,8 @@ function openHelp() {
     <p><b>Pages</b>: SRC (PTCH, STRT, LEN, RATE, RTRG, RTIM), AMP (ATK, HOLD, REL, VOL, BAL), LFO (3 LFOs with destination, wave, multiplier, trig mode), FX1/FX2 (filter, EQ, DJ EQ, phaser, flanger, chorus, spatializer, comb filter, compressor, lo-fi; FX2 also has delay and plate, spring and dark reverbs), MIX (level, mute).</p>
     <p><b>Steps</b>: tap = trig. <b>Hold a step</b> to edit it: sliders now set <b>parameter locks</b> (green), plus trig type (TRIG / LOCK TRIG), <b>condition</b>, <b>µTIME</b> (micro timing), trig <b>count</b> and <b>SLIDE</b>.</p>
     <p><b>Scenes</b>: pick scene A and B, then move the <b>crossfader</b>. Tap <b>SCN</b> to edit scene A (again for B): sliders then lock values into the scene (purple); MIX › LEVEL sets the scene volume (XLV).</p>
+    <p><b>Setup pages</b>: tap the active page (SRC, AMP, LFO, FX1, FX2) again — like double-pressing it on the Octatrack — for its SETUP: LOOP, SLIC, LEN, RATE, TSTR, TSNS; AMP envelope; LFO destinations; effect setups.</p>
+    <p><b>Audio editor</b> (✂ EDIT on SRC, or ✂ in Project samples): TRIM start/end/loop point, SLICE (grid, add, delete, auto, drag markers), ATTRIBUTES (loop mode, timestretch, trig quant, gain, original tempo).</p>
     <p><b>Sample library</b> (☰ › Sample library, or the sample button on SRC): import files, folders or ZIP packs once; tap a sample to prelisten, <b>USE</b> to put it on the track.</p>
     <p><b>FILL</b>: hold while playing. Pattern settings (length, per-track mode, scale, swing): tap the length button.</p>
     <p><b>Export</b> writes a complete Octatrack project to a ZIP. Octatrick's sound engine is an approximation of the Octatrack, so effects sound similar, not identical.</p>
@@ -643,7 +711,6 @@ function openSamples(assign) {
   const st = S.sel !== null ? patTrack().steps[S.sel] : null;
   const lockMode = assign && S.sel !== null;
   const cur = lockMode ? (st && st.locks.slot !== undefined ? st.locks.slot : -1) : t.sample;
-  const sliceOpts = [0, 2, 4, 8, 16, 32, 64];
   const body = openSheet(lockMode ? `SAMPLE LOCK · STEP ${S.sel + 1}` : assign ? `SAMPLE FOR T${S.track + 1}` : 'SAMPLES', `
     <div class="tabs sheettabs"><button id="toLib">♪ LIBRARY</button><button class="on">◉ PROJECT ${S.project.samples.length}/128</button></div>
     <div class="row"><button id="sAdd">＋ Import audio</button><button id="sRec">● Record</button></div>
@@ -652,13 +719,12 @@ function openSamples(assign) {
     <ul class="samples">${S.project.samples.map((s, i) => `
       <li class="${i === cur ? 'cur' : ''}" data-i="${i}">
         <span class="slot">${i + 1}</span>
-        <span class="nm">${esc(s.name)}<small>${(s.frames / 44100).toFixed(2)} s · ${s.channels === 2 ? 'stereo' : 'mono'}${s.slices && s.slices.length ? ` · ${s.slices.length} slices` : ''}${s.looped ? ' · loop' : ''}</small></span>
+        <span class="nm">${esc(s.name)}<small>${((s.trim[1] - s.trim[0]) / 44100).toFixed(2)} s · ${s.channels === 2 ? 'stereo' : 'mono'}${s.slices.length ? ` · ${s.slices.length} slices` : ''}${s.loopMode ? ` · loop ${s.loopMode === 2 ? 'pipo' : ''}` : ''}${s.tstr ? ' · tstr' : ''}</small></span>
         <button data-act="play" aria-label="Preview">▶</button>
-        <select data-act="slices" aria-label="Slices">${sliceOpts.map(n => `<option value="${n}" ${(s.slices || []).length === n ? 'selected' : ''}>${n ? n + ' sl' : 'no sl'}</option>`).join('')}${s.slices && s.slices.length && !sliceOpts.includes(s.slices.length) ? `<option selected>${s.slices.length} sl</option>` : ''}</select>
-        <button data-act="loop" class="${s.looped ? 'key on' : ''}" aria-label="Loop">⟲</button>
+        <button data-act="edit" aria-label="Audio editor">✂</button>
         ${assign ? '<button data-act="use">USE</button>' : `${s.lib ? '' : '<button data-act="star" aria-label="Save to library">★</button>'}<button data-act="ren" aria-label="Rename">✎</button><button data-act="del" aria-label="Delete">🗑</button>`}
       </li>`).join('')}</ul>
-    <p class="note">Samples are converted to 44.1 kHz. Slices are an equal grid (perfect for drum chains) and are exported as slice markers. ⟲ = loop the sample (slot loop setting).</p>`);
+    <p class="note">Samples are converted to 44.1 kHz. ✂ opens the audio editor: trim, loop point, slices, loop mode, timestretch, gain and tempo — all exported to the Octatrack.</p>`);
 
   $('toLib').onclick = () => openLibrary(assign);
   $('sAdd').onclick = () => $('sFile').click();
@@ -709,7 +775,7 @@ function openSamples(assign) {
     const i = Number(li.dataset.i);
     const s = S.project.samples[i];
     if (act === 'play') engine.previewSample(i);
-    if (act === 'loop') { s.looped = !s.looped; save(); openSamples(assign); }
+    if (act === 'edit') { editSample(i, () => openSamples(assign)); return; }
     if (act === 'star') {
       channelsFor(s.id).then(ch => lib.addDecoded(s.name, ch, encodeWav(ch).buffer))
         .then(m => { s.lib = m.id; save(); toast(`"${s.name}" saved to the library (${m.folder})`); openSamples(assign); })
@@ -724,14 +790,6 @@ function openSamples(assign) {
       if (!confirm(`Delete "${s.name}"? Tracks and locks using it will be cleared.`)) return;
       deleteSample(i).then(() => { openSamples(assign); renderAll(); });
     }
-  });
-  body.querySelector('.samples').addEventListener('change', e => {
-    if (e.target.dataset.act !== 'slices') return;
-    const i = Number(e.target.closest('li').dataset.i);
-    const s = S.project.samples[i];
-    s.slices = gridSlices(s.frames, Number(e.target.value));
-    forEachTrack(t => { if (t.sample === i) { t.sliceMode = s.slices.length > 0; setParam(t, 1, 0); } });
-    save(); openSamples(assign); renderParams();
   });
 }
 
@@ -932,6 +990,24 @@ async function openLibrary(assign) {
     $('libDir').onclick = () => $('libDirIn').click();
     $('libDirIn').onchange = e => runImport([...e.target.files], 'Imported');
   }
+}
+
+// Audio editor for project sample i; back() reopens where we came from
+function editSample(i, back) {
+  if (i < 0 || !S.project.samples[i]) { toast('No sample on this track'); return; }
+  openEditor(i, S.project, {
+    openSheet, engine, channelsFor, save, toast,
+    setOnClose: f => { onSheetClose = f; },
+    onSlicesChanged: (idx, before, after) => {
+      forEachTrack(t => {
+        if (t.sample !== idx) return;
+        if (!before && after) t.sliceMode = true;
+        if (!after) t.sliceMode = false;
+        if (t.mp.flex) { t.mp.flex[1] = 0; t.mp.static[1] = 0; }
+      });
+    },
+    onDone: () => { renderAll(); if (back) setTimeout(back, 0); },
+  });
 }
 
 function forEachTrack(fn) {

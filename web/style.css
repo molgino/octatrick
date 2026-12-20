@@ -171,3 +171,46 @@ button:active { background: var(--key-hi); }
 .samples.lib [data-act="use"] { min-width: 52px; padding: 10px 8px; }
 .inproj { color: var(--trig); font-weight: 600; }
 .libimport { margin-top: 8px; } .libimport button { padding: 9px 8px; font-size: 13px; }
+
+/* ---- setup pages (tap the active tab again) ---- */
+.tabs button.setup { border-color: var(--trig); color: var(--trig); }
+.setupline { margin: 2px 0 0; font-size: 11px; color: var(--text); letter-spacing: .03em; line-height: 1.5; }
+.setupline small { color: var(--dim); }
+.setuphead { display: flex; justify-content: space-between; align-items: baseline; font-size: 12px; font-weight: 700; letter-spacing: .08em; color: var(--trig); margin: 2px 0 8px; }
+.setuphead small { color: var(--dim); font-weight: 400; letter-spacing: 0; }
+.setupgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; }
+.sprm { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--dim); }
+.sprm > span { display: flex; justify-content: space-between; }
+.sprm b { color: var(--text); }
+.sprm select { background: var(--key); border: 1px solid var(--line); border-radius: var(--radius); padding: 9px 6px; font-size: 14px; color: var(--text); }
+.sprm input { accent-color: var(--trig); }
+.sprm small { font-size: 10px; line-height: 1.3; }
+
+/* ---- audio editor ---- */
+.edhead { display: flex; gap: 8px; align-items: baseline; margin-top: 4px; }
+.edhead b { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.edhead small { color: var(--dim); font-size: 11px; white-space: nowrap; }
+.edwave { margin-top: 8px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); height: 150px; overflow: hidden; }
+.edwave canvas { width: 100%; height: 100%; display: block; touch-action: none; }
+.edbar { display: flex; gap: 6px; align-items: center; margin-top: 8px; }
+.edbar .key { min-width: 46px; }
+.edbar .edinfo { flex: 1; min-width: 0; font-size: 11px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.edbar > button:not(.key) { min-width: 40px; padding: 8px 6px; }
+#edPage { margin-top: 6px; }
+.ednum { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 12px; color: var(--dim); }
+.ednum > span { width: 92px; flex: none; letter-spacing: .05em; }
+.ednum input { flex: 1; min-width: 0; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); padding: 9px 8px; font-size: 15px; text-align: center; }
+.ednum button { padding: 9px 12px; }
+.ednum small { flex: none; }
+.edrow { align-items: flex-end; }
+.edsel { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--dim); letter-spacing: .05em; }
+.edsel select { background: var(--key); border: 1px solid var(--line); border-radius: var(--radius); padding: 9px 6px; font-size: 14px; color: var(--text); }
+.edgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; margin-top: 8px; }
+.edgain { display: flex; align-items: center; gap: 6px; }
+.edgain input { flex: 1; min-width: 0; accent-color: var(--trig); }
+.edgain b { color: var(--text); font-size: 12px; min-width: 56px; text-align: right; }
+.slnav { align-items: center; }
+.slnav button { flex: none; min-width: 56px; font-size: 18px; }
+.slcount { text-align: center; font-weight: 700; letter-spacing: .08em; color: var(--sel); }
+button.inline { padding: 3px 8px; font-size: 11px; margin-left: 4px; }
+#sliders > .setuphead, #sliders > .setupgrid, #sliders > .note { grid-column: 1 / -1; }

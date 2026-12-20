@@ -29,6 +29,15 @@ runs full-screen and offline. Everything is saved on the phone automatically.
   length and scale, and **swing**
 - **Samples**: built-in synthesized kit, import any audio file, record with the mic,
   slice into 2–64 equal slices, loop on/off, up to 128 slots
+- **Setup pages**: tap the active page again (the Octatrack's double press) for SRC SETUP (LOOP, SLIC,
+  LEN, RATE, TSTR, TSNS), AMP SETUP, LFO SETUP (destination, wave, multiplier, trig mode) and the
+  effects' setup pages
+- **Audio editor** like the Octatrack's: TRIM (start, end, loop point), SLICE (grid 2–64, add at cursor,
+  delete, drag slice points, automatic transient slicing, zero-crossing snap, zoom) and ATTRIBUTES
+  (loop off / normal / ping-pong, timestretch off / normal / beat, trig quantization, gain ±24 dB,
+  original tempo and trim length in bars). Everything is written to the `.ot` files and markers
+- Playback follows it: trim, loop and ping-pong loops, sample gain, and **timestretch** to the project
+  tempo (TSTR), with RATE in PTCH or TSTR mode
 - **Sample library** that stays on the phone across projects: import single files, whole folders
   or ZIP sample packs once, then browse by folder, search, and **prelisten** with one tap
   (waveform, playhead, loop, auto-play). **USE** puts a sample on the track (or a sample lock) and
@@ -80,11 +89,16 @@ card backup.
   is inferred from real project files, not documented.
 - A few effect parameter names (comb, plate, spring, DJ EQ) follow the manual as closely as I could,
   but may differ slightly from the device's screen.
+- **Setup pages**: the stored values and their defaults come from real Octatrack files, but the meaning
+  of some options is my reading of the manual: AMP setup SYNC / ATCK / FX1 / FX2, the multimode filter's
+  setup page, and some reverb / spatializer setup labels. SRC setup LOOP ON is treated as "follow the
+  sample's loop setting". Only the AMP envelope type changes Octatrick's preview; the others are exported.
+- **Timestretch** in the preview is a simple granular algorithm, so it sounds rougher than the Octatrack's.
 
 ### Not supported yet
 
-Arranger, MIDI tracks, the master track (T8 as master), custom LFO designer waveforms, effect setup
-pages beyond their defaults, recorder buffers / Pickup playback in the app, and project-level settings
+Arranger, MIDI tracks, the master track (T8 as master), custom LFO designer waveforms, per-slice
+loop points in the editor (exported if present), recorder buffers / Pickup playback in the app, and project-level settings
 (MIDI, memory, mixer).
 
 ## Running it

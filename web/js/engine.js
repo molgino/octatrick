@@ -4,6 +4,7 @@
 //   part value → p-lock (per trig, optional slide) → scene A/B crossfade → + 3 LFOs.
 import { COND_BY_ID, SCALES, TRACKS, getParam } from './model.js';
 import { createFx } from './fx.js';
+import { stretchChannels } from './stretch.js';
 
 const LOOKAHEAD = 0.12;
 const TICK_MS = 25;
@@ -21,6 +22,7 @@ export class Engine {
     this.ctx = null;
     this.buffers = new Map();
     this.reversed = new Map();
+    this.variants = new Map(); // stretched / reversed / ping-pong buffers
     this.project = null;
     this.bank = 0;
     this.patternIndex = 0;
@@ -95,6 +97,11 @@ export class Engine {
     channels.forEach((c, i) => b.copyToChannel(c, i));
     this.buffers.set(id, b);
     this.reversed.delete(id);
+    this.dropVariants(id);
+  }
+
+  dropVariants(id) {
+    for (const k of [...this.variants.keys()]) if (k.startsWith(id + '|')) this.variants.delete(k);
   }
 
   reversedBuffer(id) {
@@ -424,51 +431,107 @@ export class Engine {
     const rateF = (p(3) - 64) / 63;
     if (Math.abs(rateF) < 0.01) return;
     const reverse = rateF < 0;
-    const buf = reverse ? this.reversedBuffer(meta.id) : this.buffers.get(meta.id);
+    const frames = meta.frames;
 
-    let start = 0, len = buf.duration;
+    // region in original frames: trim range, or the selected slice
+    const trim = meta.trim || [0, frames];
+    let a, b, lp;
     const slices = meta.slices || [];
     if (tr.sliceMode && slices.length) {
       const sl = slices[Math.min(Math.round(p(1)), slices.length - 1)];
-      start = sl[0] / 44100; len = (sl[1] - sl[0]) / 44100;
+      a = sl[0]; b = Math.min(sl[1], frames); lp = sl[2] !== undefined ? sl[2] : a;
     } else {
-      start = (p(1) / 128) * buf.duration; len = buf.duration - start;
+      a = trim[0] + Math.floor((p(1) / 128) * (trim[1] - trim[0])); b = trim[1];
+      lp = meta.loopPt !== undefined ? meta.loopPt : trim[0];
     }
-    if (tr.lenMode === 1) len = Math.max(0.005, len * (p(2) / 127));
-    if (reverse) start = buf.duration - start - len;
+    if (tr.lenMode === 1) b = a + Math.max(64, Math.round((b - a) * (p(2) / 127)));
+    if (b <= a) return;
+    // loop: track LOOP OFF / ON (follow the sample's attribute) / PIPO
+    let loopMode = tr.loop === 0 ? 0 : tr.loop === 2 ? 2 : (meta.loopMode || 0);
+    if (reverse || lp < a || lp >= b - 32) loopMode = 0;
+
+    // pitch, rate and timestretch
+    const pitch = Math.pow(2, (p(0) - 64) / 12);
+    const tstrId = tr.tstr === 1 ? (meta.tstr || 0) : [0, 0, 2, 3][tr.tstr || 0];
+    let rateAbs = 1, speed = 1;
+    if (tr.rateMode === 1) speed *= Math.abs(rateF); else rateAbs = Math.abs(rateF);
+    let factor = 1;
+    if (tstrId || tr.rateMode === 1) {
+      if (tstrId && meta.bpm) speed *= this.bpm() / meta.bpm;
+      factor = (pitch * rateAbs) / speed;
+      factor = Math.round(factor * 200) / 200; // cache-friendly
+    }
+    const v = this.variant(meta, factor, tstrId === 3 ? 'beat' : 'norm', tr.tsns ?? 64, reverse, loopMode === 2 ? [lp, b] : null);
+    const L = frames * factor;
+    let start = a * factor, end = b * factor, loopS = lp * factor, loopE = end;
+    if (reverse) { const s0 = L - end; end = L - start; start = s0; }
+    if (loopMode === 2) loopE = end + (end - loopS);
+    const sec = x => x / 44100;
+    const gain = Math.pow(10, ((meta.gain ?? 48) - 48) / 40); // 0.5 dB steps
 
     const retrigs = Math.min(32, Math.round(p(4)));
     const rtim = ((p(5) + 1) / 80) * this.baseStep();
     for (let r = 0; r <= retrigs; r++) {
-      this.playVoice(t, buf, meta, start, len, Math.abs(rateF), time + r * rtim, { atk, holdV, relV, vol: p(15), ptch: p(0) });
+      this.playVoice(t, v, sec(start), sec(end - start), loopMode ? [sec(loopS), sec(loopE)] : null, rateAbs, time + r * rtim,
+        { atk, holdV, relV, vol: p(15), ptch: p(0), gain, lin: (tr.ampSetup || [1])[0] === 0 });
     }
   }
 
-  playVoice(t, buf, meta, start, len, rateAbs, time, e) {
+  // Buffer for playback: optionally timestretched, reversed and/or with a ping-pong loop tail.
+  variant(meta, factor, mode, sens, reverse, pipo) {
+    const key = `${meta.id}|${factor}|${factor === 1 ? '' : mode + sens}|${reverse ? 'r' : ''}|${pipo ? pipo.join('-') : ''}`;
+    if (this.variants.has(key)) {
+      const v = this.variants.get(key);
+      this.variants.delete(key); this.variants.set(key, v);
+      return v;
+    }
+    const base = this.buffers.get(meta.id);
+    let ch = Array.from({ length: base.numberOfChannels }, (_, c) => base.getChannelData(c));
+    if (factor !== 1) ch = stretchChannels(ch, factor, mode, sens);
+    if (reverse) ch = ch.map(c => c.slice().reverse());
+    if (pipo) {
+      const lpS = Math.round(pipo[0] * factor), e = Math.min(ch[0].length, Math.round(pipo[1] * factor));
+      ch = ch.map(c => {
+        const out = new Float32Array(e + (e - lpS));
+        out.set(c.subarray(0, e));
+        for (let i = 0; i < e - lpS; i++) out[e + i] = c[e - 1 - i];
+        return out;
+      });
+    }
+    const buf = this.ctx.createBuffer(ch.length, Math.max(1, ch[0].length), 44100);
+    ch.forEach((c, i) => buf.copyToChannel(c, i));
+    this.variants.set(key, buf);
+    while (this.variants.size > 48) this.variants.delete(this.variants.keys().next().value);
+    return buf;
+  }
+
+  playVoice(t, buf, start, len, loop, rateAbs, time, e) {
     const ctx = this.ctx;
     this.release(t, time, 0.004);
     const src = ctx.createBufferSource();
     src.buffer = buf;
     src.playbackRate.value = Math.pow(2, (e.ptch - 64) / 12) * rateAbs;
-    if (meta.looped) { src.loop = true; src.loopStart = start; src.loopEnd = start + len; }
+    if (loop) { src.loop = true; src.loopStart = loop[0]; src.loopEnd = loop[1]; }
     const env = ctx.createGain();
     const vol = ctx.createGain();
-    vol.gain.value = Math.min(4, Math.pow(e.vol / 64, 2));
+    vol.gain.value = Math.min(6, Math.pow(e.vol / 64, 2) * e.gain);
     const g = env.gain;
     g.setValueAtTime(0, time);
     g.linearRampToValueAtTime(1, time + Math.max(0.002, e.atk));
-    let end = meta.looped ? time + 3600 : time + len / src.playbackRate.value;
+    let end = loop ? time + 3600 : time + len / src.playbackRate.value;
     if (e.holdV < 127) {
       const he = time + e.atk + envTime(e.holdV);
       const rel = e.relV < 127 ? envTime(e.relV) : 0.01;
       g.setValueAtTime(1, he);
-      g.linearRampToValueAtTime(0, he + Math.max(0.005, rel));
-      end = Math.min(end, he + rel + 0.01);
+      if (e.lin) g.linearRampToValueAtTime(0, he + Math.max(0.005, rel));
+      else g.setTargetAtTime(0, he, Math.max(0.002, rel / 4));
+      end = Math.min(end, he + rel * (e.lin ? 1 : 1.6) + 0.01);
     } else if (e.relV < 127) {
-      g.setTargetAtTime(0, time + e.atk, Math.max(0.005, envTime(e.relV) / 4));
+      if (e.lin) g.linearRampToValueAtTime(0, time + e.atk + Math.max(0.005, envTime(e.relV)));
+      else g.setTargetAtTime(0, time + e.atk, Math.max(0.005, envTime(e.relV) / 4));
     }
     src.connect(env).connect(vol).connect(this.chains[t].input);
-    if (meta.looped) src.start(time, start); else src.start(time, start, len);
+    if (loop) src.start(time, start); else src.start(time, start, len);
     src.stop(end + 0.05);
     const voice = { src, env, vol, end, rateAbs };
     src.onended = () => { if (this.st[t].voice === voice) this.st[t].voice = null; };

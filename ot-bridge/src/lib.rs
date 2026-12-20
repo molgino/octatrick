@@ -37,10 +37,36 @@ pub struct SlotIn {
     pub path: String,
     /// Length in sample frames at 44.1 kHz
     pub frames: u32,
+    /// Slices: [start, end] or [start, end, loop_start] in frames
     #[serde(default)]
-    pub slices: Vec<[u32; 2]>,
+    pub slices: Vec<Vec<u32>>,
+    /// Trim start / end in frames (default: whole sample)
     #[serde(default)]
-    pub looped: bool,
+    pub trim: Option<[u32; 2]>,
+    /// Loop point in frames (default: trim start)
+    #[serde(default)]
+    pub loop_pt: Option<u32>,
+    /// 0 Off, 1 Normal, 2 PingPong
+    #[serde(default)]
+    pub loop_mode: u8,
+    /// 0 Off, 2 Normal, 3 Beat
+    #[serde(default)]
+    pub tstr: u8,
+    /// Trig quantization id (255 = direct)
+    #[serde(default = "default_quant")]
+    pub quant: u8,
+    /// 0..96, 48 = 0 dB
+    #[serde(default = "default_gain")]
+    pub gain: u8,
+    /// Original tempo of the sample; None = project tempo
+    #[serde(default)]
+    pub bpm: Option<f32>,
+}
+fn default_quant() -> u8 {
+    255
+}
+fn default_gain() -> u8 {
+    48
 }
 
 #[derive(Deserialize)]
@@ -61,6 +87,12 @@ pub struct PartIn {
     #[serde(default = "default_scene_b")]
     pub scene_b: u8,
 }
+fn sixty_four() -> u8 {
+    64
+}
+fn default_amp_setup() -> [u8; 5] {
+    [1, 1, 0, 0, 0]
+}
 fn default_scene_b() -> u8 {
     8
 }
@@ -75,6 +107,18 @@ pub struct TrackIn {
     pub slice: bool,
     #[serde(default)]
     pub len_mode: u8,
+    /// SRC setup: LOOP 0 OFF 1 ON 2 PIPO, RATE 0 PTCH 1 TSTR, TSTR 0 OFF 1 AUTO 2 NORM 3 BEAT, TSNS
+    #[serde(default = "one")]
+    pub loop_setup: u8,
+    #[serde(default)]
+    pub rate_setup: u8,
+    #[serde(default = "one")]
+    pub tstr: u8,
+    #[serde(default = "sixty_four")]
+    pub tsns: u8,
+    /// AMP setup: AMP, SYNC, ATCK, FX1, FX2
+    #[serde(default = "default_amp_setup")]
+    pub amp_setup: [u8; 5],
     /// Machine page values per machine type (6 each)
     pub flex: [u8; 6],
     pub static_m: [u8; 6],
@@ -185,11 +229,25 @@ fn tempo_x24(bpm: f32) -> u32 {
 }
 
 fn markers_for(slot: &SlotIn) -> SlotMarkers {
-    let mut m = SlotMarkers { trim_offset: 0, trim_end: slot.frames, loop_point: 0, ..Default::default() };
-    for (n, [s, e]) in slot.slices.iter().take(64).enumerate() {
-        m.slices[n] = Slice { trim_start: *s, trim_end: (*e).min(slot.frames), loop_start: SLICE_LOOP_POINT_DISABLED };
+    let [ts, te] = slot.trim.unwrap_or([0, slot.frames]);
+    let te = te.min(slot.frames).max(1);
+    let ts = ts.min(te.saturating_sub(1));
+    let lp = slot.loop_pt.unwrap_or(ts).clamp(ts, te.saturating_sub(1));
+    let mut m = SlotMarkers { trim_offset: ts, trim_end: te, loop_point: lp, ..Default::default() };
+    let mut n = 0;
+    for sl in slot.slices.iter().take(64) {
+        if sl.len() < 2 {
+            continue;
+        }
+        let (a, b) = (sl[0].min(slot.frames), sl[1].min(slot.frames));
+        if b <= a {
+            continue;
+        }
+        let loop_start = sl.get(2).copied().filter(|l| *l >= a && *l < b).unwrap_or(SLICE_LOOP_POINT_DISABLED);
+        m.slices[n] = Slice { trim_start: a, trim_end: b, loop_start };
+        n += 1;
     }
-    m.slice_count = slot.slices.len().min(64) as u32;
+    m.slice_count = n as u32;
     m
 }
 
@@ -272,7 +330,13 @@ fn fill_part(part: &mut ot_tools_io::types::Part, pin: &PartIn) {
         for m in [&mut ms.flex_machine, &mut ms.static_machine] {
             m.slic = u8::from(tr.slice);
             m.len = tr.len_mode.min(2);
+            m.xloop = tr.loop_setup.min(2);
+            m.rate = tr.rate_setup.min(1);
+            m.tstr = tr.tstr.min(3);
+            m.tsns = tr.tsns.min(127);
         }
+        ms.pickup_machine.tstr = tr.tstr.min(3);
+        ms.pickup_machine.tsns = tr.tsns.min(127);
 
         part.audio_track_fx1[t] = tr.fx1;
         part.audio_track_fx2[t] = tr.fx2;
@@ -285,6 +349,13 @@ fn fill_part(part: &mut ot_tools_io::types::Part, pin: &PartIn) {
         }
 
         let su = &mut part.audio_track_params_setup[t];
+        let a = &mut su.amp;
+        let [amp, sync, atck, afx1, afx2] = tr.amp_setup;
+        a.amp = amp.min(1);
+        a.sync = sync.min(1);
+        a.atck = atck.min(1);
+        a.fx1 = afx1.min(1);
+        a.fx2 = afx2.min(1);
         let f1 = &mut su.fx1;
         set6([&mut f1.setting1, &mut f1.setting2, &mut f1.setting3, &mut f1.setting4, &mut f1.setting5, &mut f1.setting6], &tr.fx1_setup);
         let f2 = &mut su.fx2;
@@ -415,12 +486,24 @@ pub fn build(p: &ProjectIn) -> Result<Files, String> {
             return Err(format!("slot {} out of range", s.slot));
         }
         let idx = (s.slot - 1) as usize;
-        let loop_mode = if s.looped { LoopMode::Normal } else { LoopMode::Off };
-        let stretch = if s.looped { TimeStretchMode::Normal } else { TimeStretchMode::Off };
+        let loop_mode = match s.loop_mode {
+            1 => LoopMode::Normal,
+            2 => LoopMode::PingPong,
+            _ => LoopMode::Off,
+        };
+        let stretch = match s.tstr {
+            2 => TimeStretchMode::Normal,
+            3 => TimeStretchMode::Beat,
+            _ => TimeStretchMode::Off,
+        };
+        let quant = TrigQuantizationMode::try_from(u32::from(s.quant)).unwrap_or_default();
+        let gain = s.gain.min(96);
+        let s_bpm = s.bpm.unwrap_or(p.bpm);
+        let s_tempo = tempo_x24(s_bpm);
         for kind in [SlotType::Flex, SlotType::Static] {
             let attrs = SlotAttributes::new(
                 kind, s.slot, Some(PathBuf::from(&s.path)), Some(stretch), Some(loop_mode),
-                Some(TrigQuantizationMode::default()), Some(48), Some(tempo as u16),
+                Some(quant), Some(gain), Some(s_tempo as u16),
             )
             .map_err(err)?;
             match kind {
@@ -432,9 +515,10 @@ pub fn build(p: &ProjectIn) -> Result<Files, String> {
         markers.flex_slots[idx] = m;
         markers.static_slots[idx] = m;
 
-        let bars = bars_x100(s.frames, p.bpm);
-        let ot = SampleSettingsFile::new(m, Some(48), Some(tempo), Some(bars), Some(bars), Some(stretch),
-            Some(TrigQuantizationMode::default()), Some(loop_mode))
+        let trim_bars = bars_x100(m.trim_end - m.trim_offset, s_bpm);
+        let loop_bars = bars_x100(m.trim_end - m.loop_point, s_bpm);
+        let ot = SampleSettingsFile::new(m, Some(u16::from(gain)), Some(s_tempo), Some(trim_bars), Some(loop_bars), Some(stretch),
+            Some(quant), Some(loop_mode))
         .map_err(err)?;
         let wav_name = s.path.rsplit('/').next().unwrap_or("sample.wav");
         let ot_name = match wav_name.rfind('.') {

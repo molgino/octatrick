@@ -4,7 +4,7 @@ import {
   BANK_LETTERS, CONDITIONS, COND_BY_ID, FX, FX1_TYPES, FX2_TYPES, LFO_MULTS, LFO_TRIGS, LFO_WAVES,
   MACHINES, MACHINE_KEYS, MAX_SLOTS, PAGES, PARTS, SCALES, SCENES, TRACKS,
   AMP_SETUP, FX_SETUP, PICKUP_SETUP, SRC_SETUP,
-  demoGroove, ensureBank, getParam, migrate, newPattern, newProject, newStep, normalizeSample, paramInfo, paramName,
+  demoGroove, ensureBank, sliceSteps, getParam, migrate, newPattern, newProject, newStep, normalizeSample, paramInfo, paramName,
   setFxType, setParam, REC_BASE, REC_SOURCES, REC_TRIG, QUANT_MODES, sampleAt,
 } from './model.js';
 import { openEditor } from './editor.js';
@@ -14,7 +14,7 @@ import { buildExport, encodeWav, otName } from './export.js';
 import * as lib from './library.js';
 
 // Shown in the menu so you can check which version is running
-const BUILD = '2026-12-21 · v8';
+const BUILD = '2026-12-21 · v9';
 
 const $ = id => document.getElementById(id);
 const engine = new Engine();
@@ -247,6 +247,7 @@ function renderPageExtra() {
     box.innerHTML = `<div class="r">${sel('machineSel', MACHINE_KEYS.map(k => [k, MACHINES[k].label]), t.machine, S.sel !== null || S.scn ? 'disabled' : '')}
         ${sampleMachine ? `<button id="editSample" ${smp ? '' : 'disabled'}>✂ EDIT</button>` : ''}</div>
       ${sampleBtn ? `<div class="r">${sampleBtn}</div>` : ''}
+      ${sampleMachine && !S.setup && smp && smp.slices.length && S.sel === null ? `<div class="r"><button id="linLocks">LINEAR LOCKS</button><button id="rndLocks">RANDOM LOCKS</button></div>` : ''}
       ${sampleMachine && !S.setup ? `<p class="setupline">LOOP ${SRC_SETUP[0].opts[t.loop]} · SLIC ${t.sliceMode ? 'ON' : 'OFF'} · LEN ${SRC_SETUP[2].opts[t.lenMode || 0]} · RATE ${SRC_SETUP[3].opts[t.rateMode]} · TSTR ${SRC_SETUP[4].opts[t.tstr]} <small>— tap SRC again for setup</small></p>` : ''}
       ${t.machine === 'thru' ? '<p class="note">THRU plays the phone\'s microphone/input through this track\'s AMP and FX when a trig fires.</p>' : ''}
       ${t.machine === 'neighbor' ? '<p class="note">NEIGHBOR processes the previous track\'s output with this track\'s AMP and FX.</p>' : ''}
@@ -584,6 +585,8 @@ function bind() {
       setParam(t, 1, 0);
       renderParams(); save();
     }
+    if (e.target.closest('#linLocks')) placeSliceLocks(trk().sample, 'linear');
+    if (e.target.closest('#rndLocks')) placeSliceLocks(trk().sample, 'random');
     if (e.target.closest('#muteBtn')) { trk().mute = !trk().mute; renderTracks(); renderParams(); save(); }
     if (e.target.closest('#patSettings')) openPatternSettings();
   });
@@ -1320,6 +1323,8 @@ function editSample(i, back) {
   if (i < 0 || !S.project.samples[i]) { toast('No sample on this track'); return; }
   openEditor(i, S.project, {
     openSheet, engine, channelsFor, save, toast,
+    trackName: `T${S.track + 1} in ${patName(S.bank, S.pattern)}`,
+    onSliceLocks: (idx, mode) => placeSliceLocks(idx, mode),
     setOnClose: f => { onSheetClose = f; },
     onSlicesChanged: (idx, before, after) => {
       forEachTrack(t => {
@@ -1331,6 +1336,34 @@ function editSample(i, back) {
     },
     onDone: () => { renderAll(); if (back) setTimeout(back, 0); },
   });
+}
+
+// LINEAR / RANDOM LOCKS (Octatrack audio editor slice menu): a trig with a STRT (slice) lock for
+// every slice on the current track; puts the sample on the track and turns slice mode on.
+function placeSliceLocks(idx, mode) {
+  const smp = sampleAt(S.project, idx);
+  if (!smp || !smp.slices.length) { toast('No slices yet'); return; }
+  const steps = patTrack().steps;
+  const has = Object.keys(steps).length;
+  if (has && !confirm(`Replace the ${has} trig${has === 1 ? '' : 's'} on T${S.track + 1} in ${patName(S.bank, S.pattern)}?`)) return;
+  const t = trk();
+  if (t.sample !== idx) assignSample(idx, false);
+  t.sliceMode = true;
+  const len = trackLen();
+  const { steps: at, mode: how } = sliceSteps(smp, len);
+  const order = at.map((_, i) => i);
+  if (mode === 'random') {
+    for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
+  }
+  patTrack().steps = {};
+  at.forEach((st, k) => {
+    const step = newStep();
+    step.locks[1] = order[k]; // STRT = slice number in slice mode
+    patTrack().steps[st] = step;
+  });
+  save(); renderAll();
+  const dropped = smp.slices.length - at.length;
+  toast(`${at.length} ${mode} slice locks on T${S.track + 1}${how === 'even' ? ' (spread evenly — slices did not fit the grid)' : ' (on the grid)'}${dropped > 0 ? ` · ${dropped} slices beyond ${len} steps` : ''}`, 4000);
 }
 
 function forEachTrack(fn) {

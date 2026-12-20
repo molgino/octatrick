@@ -37,7 +37,12 @@ runs full-screen and offline. Everything is saved on the phone automatically.
 - **Audio editor** like the Octatrack's: TRIM (start, end, loop point), SLICE (grid 2–64, add at cursor,
   delete, drag slice points, automatic transient slicing, zero-crossing snap, zoom) and ATTRIBUTES
   (loop off / normal / ping-pong, timestretch off / normal / beat, trig quantization, gain ±24 dB,
-  original tempo and trim length in bars). Everything is written to the `.ot` files and markers
+  original tempo and trim length in bars). Everything is written to the `.ot` files and markers.
+  A yellow **bar.beat ruler** (at the sample's ORIG. TEMPO, from the trim start) shows where every
+  point lands on the grid; slices are labelled with their position (e.g. `3 · 1.2.1`), and **BEAT SNAP**
+  (1/16, 1/8, 1/4, bar) snaps markers and slice points to it. **LINEAR LOCKS / RANDOM LOCKS** (editor
+  SLICE page, or SRC page) put a trig with a slice lock on the track for every slice — on the step
+  where the slice starts, or spread evenly if the slices don't fit the pattern
 - Playback follows it: trim, loop and ping-pong loops, sample gain, and **timestretch** to the project
   tempo (TSTR), with RATE in PTCH or TSTR mode
 - **Sample library** that stays on the phone across projects, with a **folder tree**: open folders and

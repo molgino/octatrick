@@ -129,6 +129,30 @@ export function guessBpm(frames) {
 }
 
 // Fill in missing attributes on a project sample (older projects, new imports)
+// Musical position of frame f in a sample, counted from its trim start at the sample's
+// ORIG. TEMPO: {bar, beat, six} (1-based, 16ths) and the 16th-note step (0-based).
+export function musicalPos(s, f) {
+  const sixteenths = ((f - s.trim[0]) / 44100) * (s.bpm / 60) * 4;
+  const st = Math.round(sixteenths);
+  return { step: st, bar: Math.floor(st / 16) + 1, beat: Math.floor((st % 16) / 4) + 1, six: (st % 4) + 1, exact: sixteenths };
+}
+
+// Steps for LINEAR / RANDOM LOCKS: each slice goes on the step where it starts in the sample
+// (at the sample's tempo) — like the ruler in the audio editor. If that doesn't fit the pattern
+// (wrong tempo, too long), the slices are spread evenly over the track length instead.
+export function sliceSteps(s, len) {
+  const n = Math.min(s.slices.length, len);
+  const steps = [];
+  let ok = true;
+  for (let i = 0; i < n; i++) {
+    const st = musicalPos(s, s.slices[i][0]).step;
+    if (st < 0 || st >= len || steps.includes(st)) { ok = false; break; }
+    steps.push(st);
+  }
+  if (ok && n === s.slices.length) return { steps, mode: 'grid' };
+  return { steps: Array.from({ length: n }, (_, i) => Math.floor((i * len) / n)), mode: 'even' };
+}
+
 export function normalizeSample(s) {
   if (!Array.isArray(s.trim)) s.trim = [0, s.frames];
   s.trim[1] = Math.min(s.trim[1], s.frames);

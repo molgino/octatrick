@@ -1,11 +1,11 @@
 // Audio editor, modelled on the Octatrack's: TRIM (start, end, loop point), SLICE (grid, add,
 // delete, move, transient detection) and ATTRIBUTES (loop, timestretch, trig quantization, gain,
 // original tempo). All positions are sample frames at 44.1 kHz.
-import { LOOP_MODES, QUANT_MODES, TSTR_MODES, guessBpm, normalizeSample } from './model.js';
+import { LOOP_MODES, QUANT_MODES, TSTR_MODES, guessBpm, normalizeSample, musicalPos } from './model.js';
 
 const SR = 44100;
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const ED = { tab: 'TRIM', zero: true, auditionLoop: false }; // remembered between openings
+const ED = { tab: 'TRIM', zero: true, auditionLoop: false, snap: 0 }; // snap: 0 off, else 16ths per grid line // remembered between openings
 
 // deps: { openSheet, setOnClose, engine, channelsFor, save, toast, onSlicesChanged, onDone }
 export async function openEditor(index, project, deps) {
@@ -24,10 +24,11 @@ export async function openEditor(index, project, deps) {
     <div class="edhead"><b>${esc(s.name)}</b><small>${(N / SR).toFixed(3)} s · ${s.channels === 2 ? 'stereo' : 'mono'} · 44.1 kHz</small></div>
     <div class="tabs sheettabs" id="edTabs">${['TRIM', 'SLICE', 'ATTR'].map(t => `<button data-t="${t}">${t === 'ATTR' ? 'ATTRIBUTES' : t}</button>`).join('')}</div>
     <div class="edwave"><canvas id="edCv"></canvas></div>
+    <div class="edinfo" id="edInfo"></div>
     <div class="edbar">
       <button id="edPlay" class="key">▶</button>
       <button id="edLoopA" class="key" aria-label="Loop playback">⟲</button>
-      <span class="edinfo" id="edInfo"></span>
+      <span class="edsp"></span>
       <button id="edZo" aria-label="Zoom out">−</button><button id="edZi" aria-label="Zoom in">＋</button><button id="edFit">FIT</button>
     </div>
     <div id="edPage"></div>`);
@@ -37,7 +38,16 @@ export async function openEditor(index, project, deps) {
   // ---------- helpers ----------
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   const fmt = f => `${(f / SR).toFixed(3)} s`;
-  const zeroSnap = f => {
+  // BEAT SNAP: the sample's musical grid (ORIG. TEMPO, from the trim start)
+  const sixF = () => (SR * 60) / s.bpm / 4;
+  const gridSnap = f => {
+    if (!ED.snap) return f;
+    const g = sixF() * ED.snap;
+    return s.trim[0] + Math.round((f - s.trim[0]) / g) * g;
+  };
+  const posLabel = f => { const m = musicalPos(s, f); return `${m.bar}.${m.beat}.${m.six}`; };
+  const zeroSnap = f0 => {
+    let f = gridSnap(f0);
     if (!ED.zero) return Math.round(f);
     const d = ch[0];
     f = Math.round(f);
@@ -80,7 +90,8 @@ export async function openEditor(index, project, deps) {
         g2.fillStyle = i === selSlice ? '#4aa3ff' : '#888';
         g2.fillRect(x0, 0, Math.max(1, dpr), H);
         g2.font = `${10 * dpr}px monospace`;
-        if (x1 - x0 > 14 * dpr) g2.fillText(String(i + 1), x0 + 3 * dpr, 12 * dpr);
+        const lab = x1 - x0 > 52 * dpr ? `${i + 1} · ${posLabel(sl[0])}` : String(i + 1);
+        if (x1 - x0 > 14 * dpr) g2.fillText(lab, x0 + 3 * dpr, 12 * dpr);
       });
     }
     // waveform (min/max per column, all channels mixed)
@@ -93,6 +104,27 @@ export async function openEditor(index, project, deps) {
       const inc = Math.max(1, Math.floor((f1 - f0) / 64));
       for (const c of ch) for (let i = f0; i < f1; i += inc) { const v = c[i]; if (v < lo) lo = v; if (v > hi) hi = v; }
       g2.fillRect(x, mid - hi * mid * 0.95, 1, Math.max(1, (hi - lo) * mid * 0.95));
+    }
+    // ruler: bars.beats at the sample's tempo, from the trim start (where the trigs would land)
+    const six = sixF();
+    if (six > 0 && isFinite(six)) {
+      const pxSix = (six / view.len) * W;
+      const lvl = pxSix > 18 * dpr ? 1 : pxSix * 4 > 18 * dpr ? 4 : pxSix * 16 > 18 * dpr ? 16 : 64;
+      const first = Math.ceil((view.a - s.trim[0]) / six / lvl) * lvl;
+      g2.font = `${9 * dpr}px monospace`;
+      for (let k = first; ; k += lvl) {
+        const f = s.trim[0] + k * six;
+        if (f > view.a + view.len) break;
+        const x = xOf(f);
+        const isBar = k % 16 === 0, isBeat = k % 4 === 0;
+        g2.fillStyle = isBar ? '#ffd23f' : isBeat ? '#ffd23f99' : '#ffd23f44';
+        g2.fillRect(x, H - (isBar ? 22 : isBeat ? 14 : 7) * dpr, Math.max(1, dpr * (isBar ? 1.5 : 1)), (isBar ? 22 : isBeat ? 14 : 7) * dpr);
+        if (k >= 0 && (isBeat || lvl === 1)) {
+          const bar = Math.floor(k / 16) + 1, beat = Math.floor((k % 16) / 4) + 1;
+          const label = lvl === 1 && !isBeat ? `.${(k % 4) + 1}` : `${bar}.${beat}`;
+          if (lvl <= 4 || isBar) g2.fillText(label, x + 2 * dpr, H - 16 * dpr);
+        }
+      }
     }
     // markers
     const mark = (f, col, label, top) => {
@@ -181,6 +213,7 @@ export async function openEditor(index, project, deps) {
         <div class="row edrow">
           <label class="edsel"><span>LOOP MODE</span>${selHtml('edLoopMode', LOOP_MODES.map((l, i) => [i, l]), s.loopMode)}</label>
           <button id="edZero" class="key ${ED.zero ? 'on' : ''}">ZERO SNAP</button>
+          <label class="edsel"><span>BEAT SNAP</span>${selHtml('edSnap', [[0, 'OFF'], [1, '1/16'], [2, '1/8'], [4, '1/4'], [16, 'BAR']], ED.snap)}</label>
         </div>
         <div class="row edrow"><button id="edTrimSel">TRIM TO VIEW</button><button id="edReset">RESET TRIM</button></div>
         <p class="note">Drag the START / END / LOOP markers on the waveform, or use ◀ ▶ for fine steps (zoom in for finer). Tap the waveform to play from there. LOOP only shows when the loop mode is on.</p>`;
@@ -199,7 +232,10 @@ export async function openEditor(index, project, deps) {
           <label class="edsel"><span>GRID</span>${selHtml('edGrid', [['', 'create…'], ...[2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64].map(n => [n, `${n} slices`])], '')}</label>
           <button id="edAuto">AUTO (TRANSIENTS)</button>
         </div>
-        <div class="row edrow"><button id="edClear" ${s.slices.length ? '' : 'disabled'}>CLEAR ALL SLICES</button><button id="edZero" class="key ${ED.zero ? 'on' : ''}">ZERO SNAP</button></div>
+        <div class="row edrow"><button id="edClear" ${s.slices.length ? '' : 'disabled'}>CLEAR ALL SLICES</button><button id="edZero" class="key ${ED.zero ? 'on' : ''}">ZERO SNAP</button>
+          <label class="edsel"><span>BEAT SNAP</span>${selHtml('edSnap', [[0, 'OFF'], [1, '1/16'], [2, '1/8'], [4, '1/4'], [16, 'BAR']], ED.snap)}</label></div>
+        ${deps.onSliceLocks ? `<div class="row edrow"><button id="edLinLocks" ${s.slices.length ? '' : 'disabled'}>LINEAR LOCKS</button><button id="edRndLocks" ${s.slices.length ? '' : 'disabled'}>RANDOM LOCKS</button></div>
+        <p class="note">LINEAR / RANDOM LOCKS put a trig with a slice lock on ${esc(deps.trackName || 'the track')} for every slice — on the step where the slice starts (the yellow ruler: bar.beat at ORIG. TEMPO ${s.bpm} BPM), or spread evenly if they don't fit the pattern. RANDOM shuffles which slice plays on each trig.</p>` : ''}
         <p class="note">Tap a slice to select and hear it. Drag its S / E markers to move them. Grid and auto slicing work inside the trim range. Up to 64 slices; on the Octatrack, STRT picks the slice when SLIC is on (SRC setup).</p>`;
     } else {
       const trimLen = s.trim[1] - s.trim[0];
@@ -223,8 +259,8 @@ export async function openEditor(index, project, deps) {
     if (!el) return;
     if (ED.tab === 'SLICE' && s.slices[selSlice]) {
       const sl = s.slices[selSlice];
-      el.textContent = `${fmt(sl[1] - sl[0])} · cursor ${fmt(cursor)}`;
-    } else el.textContent = `len ${fmt(s.trim[1] - s.trim[0])} · ${bars(s.trim[1] - s.trim[0]).toFixed(2)} bars`;
+      el.textContent = `at ${posLabel(sl[0])} · step ${musicalPos(s, sl[0]).step + 1} · ${fmt(sl[1] - sl[0])}`;
+    } else el.textContent = `len ${fmt(s.trim[1] - s.trim[0])} · ${bars(s.trim[1] - s.trim[0]).toFixed(2)} bars · cursor ${posLabel(cursor)}`;
     const setV = (id, f) => { const i = body.querySelector('#' + id); if (i && document.activeElement !== i) i.value = (f / SR).toFixed(3); };
     setV('edStart', s.trim[0]); setV('edEnd', s.trim[1]); setV('edLoop', s.loopPt);
     if (s.slices[selSlice]) { setV('edSlS', s.slices[selSlice][0]); setV('edSlE', s.slices[selSlice][1]); }
@@ -414,6 +450,8 @@ export async function openEditor(index, project, deps) {
       case 'edPrev': if (s.slices.length) { selSlice = (selSlice + s.slices.length - 1) % s.slices.length; renderPage(); draw(); play(); } break;
       case 'edNext': if (s.slices.length) { selSlice = (selSlice + 1) % s.slices.length; renderPage(); draw(); play(); } break;
       case 'edAdd': addSlice(); break;
+      case 'edLinLocks': deps.onSliceLocks(index, 'linear'); break;
+      case 'edRndLocks': deps.onSliceLocks(index, 'random'); break;
       case 'edDel': {
         const before = s.slices.length;
         s.slices.splice(selSlice, 1);
@@ -442,6 +480,7 @@ export async function openEditor(index, project, deps) {
       case 'edTstr': s.tstr = Number(t.value); changed(); break;
       case 'edQuant': s.quant = Number(t.value); changed(); break;
       case 'edGrid': if (t.value) gridSlice(Number(t.value)); break;
+      case 'edSnap': ED.snap = Number(t.value); draw(); break;
       case 'edBpm': s.bpm = clamp(Number(t.value) || 120, 30, 300); changed(); renderPage(); break;
       case 'edBars': {
         const b = Number(t.value);

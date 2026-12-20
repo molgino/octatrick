@@ -255,3 +255,6 @@ button.inline { padding: 3px 8px; font-size: 11px; margin-left: 4px; }
 .lenrow.tools { grid-template-columns: repeat(4, 1fr) 48px; gap: 6px; }
 .lenrow.tools button { min-width: 0; padding-left: 0; padding-right: 0; }
 .patgrid.pats button { padding: 8px 0; }
+
+.edsp { flex: 1; }
+div.edinfo { font-size: 12px; color: var(--dim); margin: 4px 2px 0; min-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

@@ -14,7 +14,7 @@ import { buildExport, encodeWav, otName } from './export.js';
 import * as lib from './library.js';
 
 // Shown in the menu so you can check which version is running
-const BUILD = '2026-12-21 · v9';
+const BUILD = '2026-12-21 · v10';
 
 const $ = id => document.getElementById(id);
 const engine = new Engine();
@@ -30,7 +30,10 @@ const S = {
   sel: null,        // selected step (p-lock edit)
   setup: false,     // showing the SETUP page of the current tab (double-tap a tab)
   scn: null,        // scene edit: 'A' | 'B' | null
-  followPage: true,
+  follow: localStorage.getItem('octatrick.follow') === '1', // grid page follows the playhead
+  trigPaste: null,  // copied trig (JSON) while paste mode is on
+  pageClip: null,   // copied page: {offset: step}
+  trigUndo: null,   // {b, p, t, steps} before the last page paste / clear / trig paste
   clip: null,       // {pattern, track, part} copies (JSON) for paste
 };
 
@@ -195,9 +198,73 @@ function renderGrid() {
   });
 }
 
+// trig tools under the grid: copy / paste / clear the visible page, undo, paste mode, follow
+function snapTrack(tag) {
+  S.trigUndo = { tag, b: S.bank, p: S.pattern, t: S.track, steps: JSON.stringify(patTrack().steps), rec: JSON.stringify(patTrack().rec || {}) };
+}
+function renderTrigTools() {
+  const el = $('hint');
+  if (S.trigPaste) {
+    el.innerHTML = `<span class="tt-msg">Tap steps to paste the trig</span><button id="ttUndo" ${S.trigUndo ? '' : 'disabled'} aria-label="Undo">↶</button><button id="ttDone" class="key accent">DONE</button>`;
+    return;
+  }
+  el.innerHTML = `<span class="tt-lbl">PAGE ${S.page + 1}</span>
+    <button id="ttCopy">COPY</button><button id="ttPaste" ${S.pageClip ? '' : 'disabled'}>PASTE</button><button id="ttClear">CLEAR</button>
+    <button id="ttUndo" ${S.trigUndo ? '' : 'disabled'} aria-label="Undo">↶</button>
+    <button id="ttFollow" class="key ${S.follow ? 'on' : ''}" aria-label="Page follows playhead">FOLLOW</button>`;
+}
+function pageRange() {
+  const a = S.page * 16;
+  return [a, Math.min(a + 16, trackLen())];
+}
+function bindTrigTools() {
+  $('hint').addEventListener('click', e => {
+    const id = e.target.id;
+    const pt = patTrack();
+    const [a, b] = pageRange();
+    if (id === 'ttCopy') {
+      S.pageClip = {};
+      for (let i = a; i < b; i++) if (pt.steps[i]) S.pageClip[i - a] = JSON.stringify(pt.steps[i]);
+      toast(`Page ${S.page + 1} of T${S.track + 1} copied (${Object.keys(S.pageClip).length} trigs)`);
+    } else if (id === 'ttPaste' && S.pageClip) {
+      snapTrack('page');
+      for (let i = a; i < b; i++) delete pt.steps[i];
+      for (const [k, v] of Object.entries(S.pageClip)) if (a + Number(k) < b) pt.steps[a + Number(k)] = JSON.parse(v);
+      toast(`Pasted into page ${S.page + 1}`);
+    } else if (id === 'ttClear') {
+      snapTrack('page');
+      for (let i = a; i < b; i++) { delete pt.steps[i]; if (pt.rec) delete pt.rec[i]; }
+      toast(`Page ${S.page + 1} of T${S.track + 1} cleared`);
+    } else if (id === 'ttUndo' && S.trigUndo) {
+      const u = S.trigUndo;
+      const tr = S.project.banks[u.b].patterns[u.p].tracks[u.t];
+      tr.steps = JSON.parse(u.steps); tr.rec = JSON.parse(u.rec);
+      S.trigUndo = null;
+      toast('Undone');
+    } else if (id === 'ttFollow') {
+      S.follow = !S.follow;
+      localStorage.setItem('octatrick.follow', S.follow ? '1' : '0');
+      toast(S.follow ? 'The grid follows the playhead' : 'The grid stays on the page you choose');
+    } else if (id === 'ttDone') {
+      S.trigPaste = null;
+    } else return;
+    save(); renderGrid(); renderTrigTools();
+  });
+  $('trigCopy').onclick = () => {
+    const st = patTrack().steps[S.sel];
+    if (!st) { toast('Empty step — nothing to copy'); return; }
+    S.trigPaste = JSON.stringify(st);
+    S.trigUndo = null;
+    S.sel = null;
+    toast('Trig copied — tap steps to paste it (any track or page)');
+    renderAll();
+  };
+}
+
 function renderStepbar() {
   $('stepbar').classList.toggle('hidden', S.sel === null);
   $('hint').classList.toggle('hidden', S.sel !== null || !!S.scn);
+  renderTrigTools();
   if (S.sel === null) return;
   const st = patTrack().steps[S.sel];
   $('stepLabel').textContent = `STEP ${S.sel + 1}`;
@@ -369,7 +436,7 @@ function frame() {
   const key = `${cur}:${S.page}`;
   if (key !== lastKey) {
     lastKey = key;
-    if (playingHere && S.followPage && S.sel === null && cur >= 0) {
+    if (playingHere && S.follow && S.sel === null && !S.trigPaste && cur >= 0) {
       const pg = Math.floor(cur / 16);
       if (pg !== S.page) { S.page = pg; renderHeader(); renderGrid(); }
     }
@@ -437,8 +504,8 @@ function bind() {
     if (!b) return;
     const i = Number(b.dataset.page);
     if (i >= Math.ceil(trackLen() / 16)) return;
-    S.page = i; S.followPage = !engine.playing;
-    renderHeader(); renderGrid();
+    S.page = i;
+    renderHeader(); renderGrid(); renderTrigTools();
   };
   $('lenBtn').onclick = openPatternSettings;
   $('patBtn').onclick = () => openPatterns();
@@ -460,6 +527,12 @@ function bind() {
     const i = S.page * 16 + Number(b.dataset.step);
     if (i >= trackLen()) return;
     const steps = patTrack().steps;
+    if (S.trigPaste) {
+      if (!S.trigUndo || S.trigUndo.tag !== 'paste') snapTrack('paste');
+      steps[i] = JSON.parse(S.trigPaste);
+      if (!engine.playing) engine.preview(S.track, steps[i]);
+      renderGrid(); renderTrigTools(); save(); return;
+    }
     if (S.sel !== null) { S.sel = i; renderAll(); return; }
     if (steps[i]) delete steps[i];
     else { steps[i] = newStep(); if (!engine.playing) engine.preview(S.track, steps[i]); }
@@ -606,6 +679,7 @@ function bind() {
   });
 
   bindRec();
+  bindTrigTools();
   $('sheetClose').onclick = closeSheet;
   $('sheet').addEventListener('click', e => { if (e.target.id === 'sheet') closeSheet(); });
 }

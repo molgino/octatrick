@@ -27,6 +27,9 @@ runs full-screen and offline. Everything is saved on the phone automatically.
 - **Trigs**: sample trigs, trigless lock trigs, **parameter locks** on every parameter, sample locks,
   **trig conditions** (FILL / !FILL, PRE, NEI, 1ST, 1%–99%, A:B), **micro-timing** (±23/384),
   **trig count** (1–8 hits per step), and **slide**
+- **Trig tools** under the grid: COPY / PASTE / CLEAR the visible page of the track, ↶ undo, and
+  **FOLLOW** (off by default: the grid stays on the page you chose while playing). On the step page,
+  **COPY** copies a trig with its locks and conditions; then tap steps on any track or page to paste it
 - **Pattern setup**: length (1–64), scale (2× … 1/8×), *normal* or *per-track* mode with per-track
   length and scale, and **swing**
 - **Samples**: built-in synthesized kit, import any audio file, record with the mic,

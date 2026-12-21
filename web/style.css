@@ -268,3 +268,129 @@ div.edinfo { font-size: 12px; color: var(--dim); margin: 4px 2px 0; min-height: 
 .trigtools #ttFollow.on { color: var(--play); border-color: var(--play); }
 .tt-lbl { font-size: 11px; color: var(--dim); white-space: nowrap; }
 .tt-msg { flex: 3; font-size: 12px; color: var(--play); }
+
+/* =====================================================================
+   Hardware skin: dark metal panel, black display, keys with LEDs.
+   (An original look inspired by sampler/groovebox hardware.)
+   ===================================================================== */
+:root {
+  --bg: #17181a;
+  --panel: #1f2023;
+  --key: #2d2e31;
+  --key-hi: #3a3b3f;
+  --line: #0c0c0d;
+  --text: #dcdad4;
+  --dim: #85837d;
+  --trig: #ff4127;
+  --lock: #42e07f;
+  --play: #f4f1e6;
+  --lcd: #050607;
+  --lcd-text: #e9f3f5;
+  --lcd-dim: #7f8b8f;
+  --radius: 4px;
+}
+html, body {
+  background:
+    repeating-linear-gradient(90deg, #ffffff03 0 1px, transparent 1px 3px),
+    linear-gradient(180deg, #202124 0%, #17181a 40%, #131416 100%) fixed;
+}
+button, .pageextra select, .scenebar select, .sheet select, .stepbar select {
+  background: linear-gradient(180deg, #37383c 0%, #2a2b2e 100%);
+  border: 1px solid #0b0b0c;
+  box-shadow: 0 2px 0 #0a0a0b, inset 0 1px 0 #ffffff17;
+  color: var(--text);
+  text-transform: uppercase;
+  letter-spacing: .06em;
+}
+button:active { transform: translateY(1px); box-shadow: 0 1px 0 #0a0a0b, inset 0 1px 0 #ffffff10; background: linear-gradient(180deg, #333438, #27282b); }
+button:disabled { opacity: .45; }
+.icon { background: transparent !important; box-shadow: none !important; border: none !important; }
+
+/* the display: project name, tempo */
+.top {
+  background: var(--lcd);
+  border: 2px solid #000;
+  border-radius: 6px;
+  padding: 4px 6px;
+  box-shadow: inset 0 0 0 1px #2b2e33, inset 0 0 22px #000, 0 1px 0 #ffffff12;
+  color: var(--lcd-text);
+}
+.top .name, .top .bpm span { color: var(--lcd-text); text-shadow: 0 0 6px #bfe9ff55; }
+.top .icon { color: var(--lcd-text); }
+.bpm { background: transparent; }
+
+/* small LEDs on page, track and tab keys */
+.pages button, .tracks button, .tabs button { position: relative; }
+.pages button::before, .tracks button::before, .tabs button::before {
+  content: ""; position: absolute; top: 4px; left: 50%; transform: translateX(-50%);
+  width: 14px; height: 3px; border-radius: 2px; background: #3b1a16;
+}
+.pages button { padding-top: 11px; }
+.pages button.on::before, .tracks button.on::before, .tabs button.on::before { background: var(--trig); box-shadow: 0 0 6px var(--trig); }
+.pages button.playing::before { background: var(--play); box-shadow: 0 0 6px var(--play); }
+.pages button.playing::after { content: none; }
+.pages button.on { color: var(--text); border-color: #0b0b0c; }
+.tracks button { padding-top: 10px; }
+.tracks button.on { border-color: #0b0b0c; box-shadow: 0 2px 0 #0a0a0b, inset 0 1px 0 #ffffff17; }
+.tracks button.on b { color: #fff; }
+.tracks button.muted::before { background: #222; box-shadow: none; }
+.tracks button.recording::before { background: var(--trig); animation: recblink 1s steps(2) infinite; }
+.tabs button { padding-top: 10px; }
+.tabs button.on { color: #fff; border-color: #0b0b0c; }
+.tabs button.setup::before { background: var(--play); box-shadow: 0 0 6px var(--play); }
+
+/* trig keys: dark keys that light up */
+.step { border-radius: 5px; color: #6f6d68; }
+.step:nth-child(4n+1) span.n { color: #b3b0a9; }
+.step.trig {
+  background: radial-gradient(ellipse at 50% 40%, #ff7a5e 0%, #ff4127 45%, #c92a15 100%);
+  border-color: #5a1208; color: #3a0900;
+  box-shadow: 0 0 14px #ff412766, 0 2px 0 #0a0a0b, inset 0 1px 0 #ffffff55;
+}
+.step.trig span.n { color: #4a0c02 !important; }
+.step.lock {
+  background: radial-gradient(ellipse at 50% 40%, #1f3a29 0%, #17241c 100%);
+  border: 1px solid #0b0b0c;
+  box-shadow: inset 0 0 0 2px var(--lock), 0 0 10px #42e07f44, 0 2px 0 #0a0a0b;
+}
+.step.play { outline: none; box-shadow: inset 0 0 0 2px #fff, 0 0 14px #ffffffaa, 0 2px 0 #0a0a0b; }
+.step.trig.play { background: radial-gradient(ellipse at 50% 40%, #fff1e8 0%, #ff8a6e 50%, #ff4127 100%); }
+.step.sel { outline: 2px solid var(--sel); outline-offset: 2px; }
+
+/* the parameter area is a second display */
+.params {
+  background: var(--lcd);
+  border: 2px solid #000;
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 1px #2b2e33, inset 0 0 30px #000, 0 1px 0 #ffffff12;
+}
+.params .note, .params .setupline, .prm .lbl { color: var(--lcd-dim); }
+.prm .lbl b, .params .setuphead { color: var(--lcd-text); text-shadow: 0 0 6px #bfe9ff44; }
+
+/* faders: thin track, square cap */
+input[type=range] { -webkit-appearance: none; appearance: none; background: transparent; --cap: #e8e5dd; }
+input[type=range]::-webkit-slider-runnable-track { height: 4px; background: #2c2f33; border-radius: 2px; box-shadow: inset 0 1px 1px #000; }
+input[type=range]::-moz-range-track { height: 4px; background: #2c2f33; border-radius: 2px; }
+input[type=range]::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 16px; height: 22px; margin-top: -9px; border-radius: 3px;
+  background: linear-gradient(180deg, #fafaf7, var(--cap)); border: 1px solid #000;
+  box-shadow: 0 1px 3px #000, inset 0 -2px 0 #0003;
+}
+input[type=range]::-moz-range-thumb { width: 16px; height: 22px; border-radius: 3px; background: var(--cap); border: 1px solid #000; }
+.prm.locked input[type=range] { --cap: var(--lock); }
+.prm.editing input[type=range] { --cap: #8cc6ff; }
+.prm.scene input[type=range], .prm.sceneset input[type=range] { --cap: #c9a2ff; }
+.scenebar input[type=range]::-webkit-slider-thumb { width: 26px; height: 30px; margin-top: -13px; background: linear-gradient(90deg, #2a2b2e 0 45%, #ddd 45% 55%, #2a2b2e 55%); border: 1px solid #000; }
+.scenebar input[type=range]::-webkit-slider-runnable-track { height: 6px; background: #0b0c0d; }
+
+/* step page and sheets */
+.stepbar { background: #101418; border-color: #2c4a6b; }
+.sheet-card { background: linear-gradient(180deg, #232427, #1b1c1e); border-top: 1px solid #ffffff14; }
+.samples li { background: #26272a; border-color: #0b0b0c; }
+.key.on, .lenrow button.on { background: linear-gradient(180deg, #5bb0ff, #3d8fe0); color: #06111d; }
+.key.accent, .patgrid button.on, .lenrow.tools button.on { background: linear-gradient(180deg, #ff6a4f, #e2361d); color: #1c0500; border-color: #5a1208; }
+.play.on { background: linear-gradient(180deg, #f4f1e6, #cfcbbf); color: #111; }
+.grid .step.play { width: auto; font-size: 11px; }   /* don't inherit the PLAY button's size */
+.top .name { background: transparent; box-shadow: none; border: none; }
+.top .name:active { transform: none; }
+.lenrow button, .cprow button, .patgrid button { letter-spacing: .02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

@@ -14,7 +14,7 @@ import { buildExport, encodeWav, otName } from './export.js';
 import * as lib from './library.js';
 
 // Shown in the menu so you can check which version is running
-const BUILD = '2026-12-21 · v10';
+const BUILD = '2026-12-21 · v11';
 
 const $ = id => document.getElementById(id);
 const engine = new Engine();

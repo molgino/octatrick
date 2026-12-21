@@ -129,7 +129,7 @@ export class Engine {
     if (this.mic) { try { this.mic.mediaStream.getTracks().forEach(t => t.stop()); } catch (e) { /* */ } }
     this.mic = null;
     this.pv = null;
-    this.st.forEach(s => { s.voice = null; });
+    this.st.forEach(s => { s.voice = null; s.voices = []; });
     try { old.close(); } catch (e) { /* */ }
     this.ensure(); // AudioBuffers are not tied to a context, so samples survive
     if (this.onRebuild) this.onRebuild();
@@ -724,20 +724,37 @@ export class Engine {
     src.connect(env).connect(vol).connect(this.chains[t].input);
     if (loop) src.start(time, start); else src.start(time, start, len);
     src.stop(end + 0.05);
-    const voice = { src, env, vol, end, rateAbs };
-    src.onended = () => { if (this.st[t].voice === voice) this.st[t].voice = null; };
-    this.st[t].voice = voice;
+    const voice = { src, env, vol, end, rateAbs, start: time };
+    const s = this.st[t];
+    if (!s.voices) s.voices = [];
+    s.voices.push(voice);
+    src.onended = () => {
+      if (s.voice === voice) s.voice = null;
+      const k = s.voices.indexOf(voice);
+      if (k >= 0) s.voices.splice(k, 1);
+    };
+    s.voice = voice;
   }
 
+  // Tracks are monophonic: a new voice at `time` cuts every voice of the track — also retrigs
+  // that were scheduled ahead and haven't started yet (they would otherwise still play).
   release(t, time, fade) {
-    const v = this.st[t].voice;
-    if (!v) return;
-    try {
-      v.env.gain.cancelScheduledValues(time);
-      v.env.gain.setTargetAtTime(0, time, fade / 3);
-      v.src.stop(time + fade + 0.02);
-    } catch (e) { /* already stopped */ }
-    this.st[t].voice = null;
+    const s = this.st[t];
+    const all = s.voices || (s.voice ? [s.voice] : []);
+    for (const v of all) {
+      if (v.cutAt !== undefined && v.cutAt <= time) continue;
+      try {
+        if (v.start >= time) {
+          v.src.stop(Math.max(time, this.ctx.currentTime)); // never starts
+        } else {
+          v.env.gain.cancelScheduledValues(time);
+          v.env.gain.setTargetAtTime(0, time, fade / 3);
+          v.src.stop(time + fade + 0.02);
+        }
+        v.cutAt = time;
+      } catch (e) { /* already stopped */ }
+    }
+    s.voice = null;
   }
 
   preview(t, step) {

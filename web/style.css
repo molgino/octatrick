@@ -394,3 +394,26 @@ input[type=range]::-moz-range-thumb { width: 16px; height: 22px; border-radius: 
 .top .name { background: transparent; box-shadow: none; border: none; }
 .top .name:active { transform: none; }
 .lenrow button, .cprow button, .patgrid button { letter-spacing: .02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ---------- parameter knobs ---------- */
+.sliders { grid-template-columns: repeat(3, 1fr); gap: 6px 8px; }
+@media (min-width: 600px) { .sliders { grid-template-columns: repeat(6, 1fr); } }
+.prm.knob { position: relative; align-items: center; text-align: center; gap: 0; padding: 2px 0 4px; --kc: var(--lcd-text); }
+.prm.knob .kname { font-size: 11px; letter-spacing: .08em; color: var(--lcd-dim); }
+.prm.knob .kval { font-size: 12px; min-height: 16px; display: flex; gap: 4px; align-items: center; justify-content: center; }
+.prm.knob .kval b { color: var(--lcd-text); text-shadow: 0 0 6px #bfe9ff44; }
+.prm.knob .kval .x { padding: 0 2px; cursor: pointer; }
+.prm.knob .kinp { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.kn { width: 64px; height: 64px; touch-action: none; cursor: ns-resize; }
+.kn svg { width: 100%; height: 100%; display: block; overflow: visible; }
+.k-track { fill: none; stroke: #23262a; stroke-width: 4; stroke-linecap: round; }
+.k-val { fill: none; stroke: var(--kc); stroke-width: 4; stroke-linecap: round; filter: drop-shadow(0 0 2px var(--kc)); }
+.k-body { fill: #0c0d0e; stroke: #000; stroke-width: 1; }
+.k-cap { fill: url(#none); fill: #2a2b2e; stroke: #3d3f43; stroke-width: 1; }
+.k-ptr { stroke: #f4f1e6; stroke-width: 3; stroke-linecap: round; }
+.kn.turning .k-cap { fill: #34363a; }
+.prm.knob.locked { --kc: var(--lock); }
+.prm.knob.locked .kval b { color: var(--lock); }
+.prm.knob.editing:not(.locked) { --kc: #8cc6ff; }
+.prm.knob.scene, .prm.knob.sceneset { --kc: #c9a2ff; }
+.prm.knob.sceneset .kval b { color: #c9a2ff; }

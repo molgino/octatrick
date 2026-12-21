@@ -12,9 +12,10 @@ import * as store from './store.js';
 import { decodeTo44k, startRecording, trimSilence } from './importer.js';
 import { buildExport, encodeWav, otName } from './export.js';
 import * as lib from './library.js';
+import { bindKnobs, knobSvg } from './knob.js';
 
 // Shown in the menu so you can check which version is running
-const BUILD = '2026-12-21 · v11';
+const BUILD = '2026-12-21 · v12';
 
 const $ = id => document.getElementById(id);
 const engine = new Engine();
@@ -353,7 +354,7 @@ function renderParams() {
   if (S.tab === 'MIX') {
     const xlv = sc ? sc.xlv[S.track] : undefined;
     const v = sc ? (xlv ?? t.level) : t.level;
-    html = sliderHtml('level', 'LEVEL', v, 127, String(v), { scene: !!sc, sceneSet: xlv !== undefined, dim: S.sel !== null });
+    html = sliderHtml('level', 'LEVEL', v, 127, String(v), { scene: !!sc, sceneSet: xlv !== undefined, dim: S.sel !== null, def: 108 });
   } else {
     const base = PAGES[S.tab];
     for (let i = base; i < base + 6; i++) {
@@ -364,7 +365,8 @@ function renderParams() {
       if (sc && sc.tracks[S.track][i] !== undefined) { v = sc.tracks[S.track][i]; sceneSet = true; }
       const max = i === 1 && t.sliceMode && sliceCount(t) && (t.machine === 'flex' || t.machine === 'static') ? sliceCount(t) - 1 : 127;
       const disp = i === 1 && max < 127 ? `SL ${Math.min(v, max) + 1}` : info.f ? info.f(v) : String(v);
-      html += sliderHtml(i, info.l, Math.min(v, max), max, disp, { locked, editing: S.sel !== null, scene: !!sc, sceneSet });
+      const bip = max === 127 && info.d === 64 && !!info.f && String(info.f(64)) === '0';
+      html += sliderHtml(i, info.l, Math.min(v, max), max, disp, { locked, editing: S.sel !== null, scene: !!sc, sceneSet, def: max === 127 ? info.d : 0, bip });
     }
   }
   $('sliders').innerHTML = html;
@@ -420,11 +422,14 @@ function applySetup(el) {
   save();
 }
 
+// a parameter knob (drives a hidden range input; see knob.js)
 function sliderHtml(id, label, v, max, disp, o) {
   const cls = [o.locked && 'locked', o.editing && 'editing', o.scene && 'scene', o.sceneSet && 'sceneset', o.dim && 'dim'].filter(Boolean).join(' ');
   const x = o.locked || o.sceneSet ? `<span class="x" data-unlock="${id}">✕</span>` : '';
-  return `<label class="prm ${cls}"><span class="lbl">${label}<span><b>${esc(disp)}</b>${x}</span></span>
-    <input type="range" min="0" max="${max}" value="${v}" data-param="${id}"></label>`;
+  return `<div class="prm knob ${cls}"><span class="kname">${label}</span>
+    <div class="kn" ${o.def !== undefined ? `data-def="${o.def}"` : ''} data-bip="${o.bip ? 1 : 0}">${knobSvg(v / (max || 1), o.bip)}</div>
+    <span class="kval"><b>${esc(disp)}</b>${x}</span>
+    <input class="kinp" type="range" min="0" max="${max}" value="${v}" data-param="${id}" tabindex="-1"></div>`;
 }
 
 // playhead
@@ -596,6 +601,7 @@ function bind() {
   };
 
   // sliders
+  bindKnobs($('sliders'));
   $('sliders').addEventListener('input', e => {
     if (e.target.dataset.setup) { applySetup(e.target); return; }
     const id = e.target.dataset.param;

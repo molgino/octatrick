@@ -54,8 +54,9 @@ class OtFilter extends AudioWorkletProcessor {
   constructor() {
     super();
     this.s = [[0, 0, 0, 0], [0, 0, 0, 0]]; // per channel: hp ic1, ic2, lp ic1, ic2
-    this.env = 0; this.stage = 0; this.trigAt = -1;
-    this.port.onmessage = e => { this.trigAt = Math.round(e.data.t * sampleRate); };
+    this.env = 0; this.stage = 0;
+    this.trigs = []; // frames of the trigs to come (several can be scheduled ahead)
+    this.port.onmessage = e => { this.trigs.push(Math.round(e.data.t * sampleRate)); this.trigs.sort((a, b) => a - b); };
   }
   process(inputs, outputs, P) {
     const inp = inputs[0], out = outputs[0], n = out[0].length;
@@ -67,7 +68,7 @@ class OtFilter extends AudioWorkletProcessor {
     const nyq = sampleRate * 0.45;
     let gHp = 0, gLp = 0, lastOct = NaN;
     for (let i = 0; i < n; i++) {
-      if (this.trigAt >= 0 && currentFrame + i >= this.trigAt) { this.trigAt = -1; this.stage = 1; }
+      while (this.trigs.length && currentFrame + i >= this.trigs[0]) { this.trigs.shift(); this.stage = 1; }
       if (this.stage === 1) { this.env += aInc; if (this.env >= 1) { this.env = 1; this.stage = 2; } }
       else if (this.stage === 2) { this.env *= dMul; if (this.env < 1e-4) { this.env = 0; this.stage = 0; } }
       const oct = this.env * envAmt;

@@ -19,11 +19,18 @@ const signed = n => (n > 0 ? `+${n}` : String(n));
 const raw = v => String(v);
 const bip = v => signed(v - 64);
 
+// PTCH on the Octatrack: stored 4..124 with 64 = 0, five steps per semitone → −12..+12 in 0.2 steps
+export const PTCH_MIN = 4, PTCH_MAX = 124, PTCH_SEMI = 5;
+const clampPitch = v => Math.max(PTCH_MIN, Math.min(PTCH_MAX, v));
+export const pitchRatio = v => Math.pow(2, (clampPitch(v) - 64) / (12 * PTCH_SEMI));
+const semis = v => signed(Math.round((v - 64) * 2) / 10);
+const PTCH = { l: 'PTCH', d: 64, f: semis, min: PTCH_MIN, max: PTCH_MAX, snap: PTCH_SEMI, unit: 'semitones' };
+
 // ---------- machines ----------
 export const MACHINES = {
   flex: { id: 1, label: 'FLEX', params: [
-    { l: 'PTCH', d: 64, f: bip }, { l: 'STRT', d: 0 }, { l: 'LEN', d: 0 },
-    { l: 'RATE', d: 127, f: v => signed(Math.round((v - 64) * 100 / 63)) + '%' }, { l: 'RTRG', d: 0 }, { l: 'RTIM', d: 79 },
+    PTCH, { l: 'STRT', d: 0 }, { l: 'LEN', d: 0 },
+    { l: 'RATE', d: 127, f: v => signed(Math.max(-100, Math.round((v - 64) * 100 / 63))) + '%' }, { l: 'RTRG', d: 0 }, { l: 'RTIM', d: 79 },
   ] },
   static: { id: 0, label: 'STATIC', params: null }, // same parameters as flex
   thru: { id: 2, label: 'THRU', params: [
@@ -32,7 +39,7 @@ export const MACHINES = {
   ] },
   neighbor: { id: 3, label: 'NEIGHBOR', params: [null, null, null, null, null, null] },
   pickup: { id: 4, label: 'PICKUP', params: [
-    { l: 'PTCH', d: 64, f: bip }, { l: 'DIR', d: 2 }, { l: 'LEN', d: 1 }, null, { l: 'GAIN', d: 64, f: bip }, { l: 'OP', d: 1 },
+    PTCH, { l: 'DIR', d: 2 }, { l: 'LEN', d: 1 }, null, { l: 'GAIN', d: 64, f: bip }, { l: 'OP', d: 1 },
   ] },
 };
 MACHINES.static.params = MACHINES.flex.params;
@@ -257,7 +264,7 @@ export const newStep = (kind = 'trig') => ({ kind, cond: 0, locks: {}, micro: 0,
 export function newProject(samples, empty = false) {
   const banks = Array.from({ length: BANKS }, () => null);
   banks[0] = newBank(!empty);
-  return { version: 2, name: 'NEW PROJECT', bpm: 120, samples, rec: Array(8).fill(null), banks, ...(empty ? { empty: true } : {}) };
+  return { version: 2, ptchFine: true, name: 'NEW PROJECT', bpm: 120, samples, rec: Array(8).fill(null), banks, ...(empty ? { empty: true } : {}) };
 }
 
 export function ensureBank(p, b) {
@@ -292,9 +299,9 @@ export function demoGroove(p) {
   [2, 6, 10, 14].forEach(i => set(2, i));
   set(2, 15, { cond: 16, micro: 6 });
   set(3, 10);
-  [0, 3, 6, 10, 13].forEach((i, n) => set(5, i, n === 3 ? { locks: { 0: 76 } } : {}));
+  [0, 3, 6, 10, 13].forEach((i, n) => set(5, i, n === 3 ? { locks: { 0: 124 } } : {}));
   set(6, 0, { locks: { 19: 70 } });
-  set(6, 7, { cond: 31, locks: { 0: 67 } });
+  set(6, 7, { cond: 31, locks: { 0: 79 } });
   [1, 5, 9, 11].forEach((i, n) => set(7, i, { locks: { 1: n % 4 } }));
   set(7, 13, { count: 3, locks: { 1: 2 } });
   const tr = bank.parts[0].tracks;
@@ -325,10 +332,31 @@ export function migrate(p) {
     if (!t.ampSetup) t.ampSetup = [...def.ampSetup];
     if (!t.rec) t.rec = newRecSetup();
   }
+  if (!p.ptchFine) rescalePitch(p);
   p.samples.forEach(normalizeSample);
   if (!Array.isArray(p.rec)) p.rec = Array(8).fill(null);
   p.rec.forEach(r => r && normalizeSample(r));
   return p;
+}
+
+// Up to build v12 one PTCH step was a whole semitone (±64). Convert to the Octatrack's scale so
+// tuned tracks, locks and scenes keep sounding the same (beyond ±12 they stop at ±12).
+function rescalePitch(p) {
+  const conv = v => clampPitch(64 + (v - 64) * PTCH_SEMI);
+  const pitched = tr => ['flex', 'static', 'pickup'].includes(tr.machine);
+  for (const b of p.banks) if (b) {
+    for (const part of b.parts) part.tracks.forEach((tr, t) => {
+      for (const m of ['flex', 'static', 'pickup']) tr.mp[m][0] = conv(tr.mp[m][0]);
+      if (!pitched(tr)) return;
+      tr.lfo.forEach((l, k) => { if (l.pmtr === 0) tr.v[3 + k] = Math.min(127, tr.v[3 + k] * PTCH_SEMI); }); // DEP1-3
+      for (const sc of part.scenes) if (sc.tracks[t][0] !== undefined) sc.tracks[t][0] = conv(sc.tracks[t][0]);
+    });
+    for (const pt of b.patterns) pt.tracks.forEach((pk, t) => {
+      if (!pitched(b.parts[pt.part].tracks[t])) return;
+      for (const st of Object.values(pk.steps)) if (st.locks && st.locks[0] !== undefined) st.locks[0] = conv(st.locks[0]);
+    });
+  }
+  p.ptchFine = true;
 }
 
 function migrateV1(p) {

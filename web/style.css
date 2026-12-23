@@ -417,3 +417,29 @@ input[type=range]::-moz-range-thumb { width: 16px; height: 22px; border-radius: 
 .prm.knob.editing:not(.locked) { --kc: #8cc6ff; }
 .prm.knob.scene, .prm.knob.sceneset { --kc: #c9a2ff; }
 .prm.knob.sceneset .kval b { color: #c9a2ff; }
+
+/* knob ends (min … max) and the tappable value */
+.prm.knob .kends { display: flex; justify-content: space-between; width: 86px; height: 11px; margin-top: -9px; font-size: 9px; line-height: 11px; color: var(--lcd-dim); pointer-events: none; }
+.prm.knob .kends i { font-style: normal; }
+.prm.knob .kv { min-width: 58px; min-height: 30px; padding: 2px 8px; font-size: 13px; background: #0d1012; border: 1px solid #23282b; border-radius: 4px; box-shadow: none; }
+.prm.knob .kval .x { padding: 6px 6px; }
+.prm.knob.padtarget .kv { border-color: #8cc6ff; }
+.sprm span b { padding: 4px 8px; border: 1px solid #23282b; border-radius: 4px; cursor: pointer; }
+.sprm.padtarget span b { border-color: #8cc6ff; }
+
+/* ---------- value pad ---------- */
+.valpad { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; max-width: 560px; margin: 0 auto; padding: 10px 12px calc(12px + env(safe-area-inset-bottom)); background: #0a0c0d; border-top: 1px solid #2c3235; box-shadow: 0 -10px 30px #000a; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+.valpad.hidden { display: none; }
+.vp-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.vp-head small { flex: 1; color: var(--lcd-dim); }
+.vp-head button { min-height: 36px; padding: 0 14px; }
+.vp-steps { display: grid; grid-template-columns: 1fr 1fr 1.6fr 1fr 1fr; gap: 6px; margin-bottom: 8px; }
+.vp-steps.two { grid-template-columns: 1fr 1.6fr 1fr; }
+.vp-steps button { min-height: 46px; padding: 0; font-size: 15px; touch-action: none; }
+.vp-steps output { display: flex; align-items: center; justify-content: center; font-size: 22px; color: var(--lcd-text); background: #000; border: 1px solid #23282b; border-radius: 4px; }
+.vp-steps output.typing { color: #8cc6ff; }
+.vp-keys { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.vp-keys button { min-height: 42px; padding: 0; font-size: 16px; }
+.vp-keys .wide { grid-column: span 2; }
+body.padopen { padding-bottom: 350px; }
+.prm.knob, .sprm { scroll-margin-bottom: 325px; }

@@ -5,7 +5,7 @@ import { MAX_SLOTS } from './model.js';
 
 let wasmReady;
 function wasm() {
-  if (!wasmReady) wasmReady = init();
+  if (!wasmReady) { wasmReady = init(); wasmReady.catch(() => { wasmReady = null; }); } // failed download: retry next time
   return wasmReady;
 }
 
@@ -119,6 +119,7 @@ export async function buildExport(project, loadChannels) {
     while (used.has(base)) base = `${fileBase(s.name)}_${n++}`;
     used.add(base);
     const channels = await loadChannels(s.id);
+    if (!channels) throw new Error(`The audio of sample ${i + 1} (${s.name}) is missing on this phone. Delete or replace it, then export again.`);
     files.push([`AUDIO/${dir}/${base}.wav`, encodeWav(channels)]);
     slots.push({
       slot: i + 1,

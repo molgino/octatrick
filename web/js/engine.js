@@ -2,7 +2,7 @@
 // 8 tracks, each: machine (Flex/Static sample voice, Thru input, Neighbor) → AMP envelope →
 // FX1 → FX2 → BAL → level. Parameters resolve like on the device:
 //   part value → p-lock (per trig, optional slide) → scene A/B crossfade → + 3 LFOs.
-import { COND_BY_ID, SCALES, TRACKS, getParam, sampleAt, REC_BASE, QUANT_MODES } from './model.js';
+import { COND_BY_ID, SCALES, TRACKS, getParam, sampleAt, REC_BASE, QUANT_MODES, pitchRatio } from './model.js';
 import { createFx } from './fx.js';
 import { stretchChannels } from './stretch.js';
 
@@ -37,7 +37,7 @@ export class Engine {
 
   freshTrackState() {
     return { step: 0, nextTime: 0, loop: 0, lastCond: false, locks: {}, slides: {}, pending: [],
-      trigTime: -1, holdPending: false, lfoHeld: [0, 0, 0], voice: null };
+      trigTime: -1, trigs: [], lfoHeld: [0, 0, 0], voice: null, voices: [] };
   }
 
   // ---------- setup ----------
@@ -139,13 +139,14 @@ export class Engine {
     const ctx = this.ctx;
     const c = {
       input: ctx.createGain(),   // voices land here
-      gate: ctx.createGain(),    // Thru / Neighbor input gate (driven by the AMP envelope)
+      inVol: ctx.createGain(),   // Thru / Neighbor input volume, then:
+      gate: ctx.createGain(),    // Thru / Neighbor gate (driven by the AMP envelope only)
       pan: ctx.createStereoPanner ? ctx.createStereoPanner() : ctx.createGain(),
       level: ctx.createGain(),
       fx1: null, fx2: null, fx1Id: -1, fx2Id: -1,
     };
     c.gate.gain.value = 0;
-    c.gate.connect(c.input);
+    c.inVol.connect(c.gate).connect(c.input);
     c.pan.connect(c.level);
     this.setFx(c, 1, 0);
     this.setFx(c, 2, 0);
@@ -171,6 +172,17 @@ export class Engine {
     this.buffers.set(id, b);
     this.reversed.delete(id);
     this.dropVariants(id);
+  }
+
+  dropBuffer(id) {
+    this.buffers.delete(id);
+    this.reversed.delete(id);
+    this.dropVariants(id);
+  }
+
+  clearBuffers() {
+    this.buffers.clear(); this.reversed.clear(); this.variants.clear();
+    this.nextPattern = null;
   }
 
   dropVariants(id) {
@@ -226,7 +238,8 @@ export class Engine {
     return v;
   }
 
-  lfoValue(t, k, now) {
+  // atTrig: value for a trig that starts exactly at `now` (it may still lie in the future)
+  lfoValue(t, k, now, atTrig) {
     const tr = this.track(t);
     const L = tr.lfo[k];
     const spd = this.baseValue(t, 6 + k, null, now);
@@ -234,7 +247,7 @@ export class Engine {
     if (!dep) return 0;
     const s = this.st[t];
     const hzRate = (spd * Math.pow(2, L.mult)) / 128 / (240 / this.bpm());
-    const sinceTrig = s.trigTime >= 0 && now >= s.trigTime ? now - s.trigTime : null;
+    const sinceTrig = atTrig ? 0 : s.trigTime >= 0 && now >= s.trigTime ? now - s.trigTime : null;
     let ph;
     switch (L.trig) {
       case 1: ph = sinceTrig !== null ? sinceTrig * hzRate : (now - this.startTime) * hzRate; break;
@@ -263,7 +276,7 @@ export class Engine {
   value(t, i, now, locks) {
     let v = this.baseValue(t, i, locks, now);
     const tr = this.track(t);
-    for (let k = 0; k < 3; k++) if (tr.lfo[k].pmtr === i) v += this.lfoValue(t, k, now);
+    for (let k = 0; k < 3; k++) if (tr.lfo[k].pmtr === i) v += this.lfoValue(t, k, now, !!locks);
     return clamp(v);
   }
 
@@ -279,8 +292,9 @@ export class Engine {
         s.locks = e.locks;
         s.slides = e.slides;
       }
-      if (s.holdPending && now >= s.trigTime) {
-        s.holdPending = false;
+      let fired = false;
+      while (s.trigs.length && s.trigs[0] <= now) { s.trigTime = s.trigs.shift(); fired = true; }
+      if (fired && this.track(t).lfo.some(l => l.trig === 2)) {
         const tr = this.track(t);
         for (let k = 0; k < 3; k++) {
           const L = tr.lfo[k];
@@ -306,16 +320,15 @@ export class Engine {
       else if (xa !== undefined) lvl = xa + (lvl - xa) * this.xfade;
       else if (xb !== undefined) lvl = lvl + (xb - lvl) * this.xfade;
       c.level.gain.setTargetAtTime(tr.mute && this.playing ? 0 : Math.pow(lvl / 108, 2), now, 0.015);
-      const v = s.voice;
-      if (v && v.src && now < v.end) {
-        const ptch = this.value(t, 0, now);
-        v.src.playbackRate.setTargetAtTime(Math.pow(2, (ptch - 64) / 12) * v.rateAbs, now, 0.01);
-        v.vol.gain.setTargetAtTime(Math.min(4, Math.pow(p[15] / 64, 2)), now, 0.015);
+      // only voices that already sound: one that is scheduled ahead starts with its own locks
+      for (const v of s.voices) {
+        if (v.start > now || now >= v.end || v.cutAt <= now) continue;
+        v.src.playbackRate.setTargetAtTime(pitchRatio(this.value(t, 0, now)) * v.rateAbs, now, 0.01);
+        v.vol.gain.setTargetAtTime(Math.min(6, Math.pow(p[15] / 64, 2) * v.gain), now, 0.015);
       }
       if (tr.machine === 'thru' || tr.machine === 'neighbor') {
         const vol = tr.machine === 'thru' ? this.value(t, 1, now) : 64;
-        c.inGain = Math.pow(vol / 64, 2) * Math.pow(p[15] / 64, 2);
-        if (c.gateOpen) c.gate.gain.setTargetAtTime(c.inGain, now, 0.02);
+        c.inVol.gain.setTargetAtTime(Math.pow(vol / 64, 2) * Math.pow(p[15] / 64, 2), now, 0.02);
       }
     }
   }
@@ -331,9 +344,9 @@ export class Engine {
       const c = this.chains[t];
       try { c.level.disconnect(); } catch (e) { /* */ }
       const nextIsNeighbor = t < TRACKS - 1 && tracks[t + 1].machine === 'neighbor';
-      c.level.connect(nextIsNeighbor ? this.chains[t + 1].gate : this.master);
-      if (tracks[t].machine === 'thru' && this.mic) this.mic.connect(c.gate);
-      if (tracks[t].machine !== 'thru' && tracks[t].machine !== 'neighbor') { c.gate.gain.value = 0; c.gateOpen = false; }
+      c.level.connect(nextIsNeighbor ? this.chains[t + 1].inVol : this.master);
+      if (tracks[t].machine === 'thru' && this.mic) this.mic.connect(c.inVol);
+      if (tracks[t].machine !== 'thru' && tracks[t].machine !== 'neighbor') { c.gate.gain.cancelScheduledValues(0); c.gate.gain.value = 0; }
     }
     this.recRewire();
   }
@@ -459,7 +472,7 @@ export class Engine {
     this.mNext = t0;
     this.mStep = 0;
     this.first = true;
-    this.st.forEach((s, t) => { Object.assign(s, this.freshTrackState(), { nextTime: t0, voice: s.voice }); });
+    this.st.forEach((s, t) => { Object.assign(s, this.freshTrackState(), { nextTime: t0, voice: s.voice, voices: s.voices }); });
     this.queue = [];
     this.timer = setInterval(() => this.schedule(), TICK_MS);
     this.schedule();
@@ -467,6 +480,7 @@ export class Engine {
 
   stop() {
     this.playing = false;
+    this.nextPattern = null;
     clearInterval(this.timer);
     this.queue = [];
     this.uiSteps.fill(-1);
@@ -474,8 +488,8 @@ export class Engine {
     for (let t = 0; t < TRACKS; t++) {
       this.release(t, now, 0.03);
       const s = this.st[t];
-      s.locks = {}; s.slides = {}; s.pending = []; s.trigTime = -1;
-      if (this.chains) { this.chains[t].gate.gain.setTargetAtTime(0, now, 0.02); this.chains[t].gateOpen = false; }
+      s.locks = {}; s.slides = {}; s.pending = []; s.trigs = []; s.trigTime = -1;
+      if (this.chains) { const g = this.chains[t].gate.gain; g.cancelScheduledValues(now); g.setTargetAtTime(0, now, 0.02); }
     }
   }
 
@@ -489,8 +503,19 @@ export class Engine {
     return p.scaleMode ? p.tracks[t].len : p.length;
   }
 
+  // trigs with early micro timing sound before their step, so look further ahead for them
+  microLead() {
+    let lead = 0;
+    this.pattern().tracks.forEach((tr, t) => {
+      let m = 0;
+      for (const k in tr.steps) if (tr.steps[k].micro < m) m = tr.steps[k].micro;
+      if (m) lead = Math.max(lead, (-m / 24) * this.baseStep() / this.trackScale(t));
+    });
+    return lead;
+  }
+
   schedule() {
-    const until = this.ctx.currentTime + LOOKAHEAD;
+    const until = this.ctx.currentTime + LOOKAHEAD + this.microLead();
     for (let guard = 0; guard < 2000; guard++) {
       let tmin = this.mNext, who = -1;
       for (let t = 0; t < TRACKS; t++) if (this.st[t].nextTime < tmin - 1e-9) { tmin = this.st[t].nextTime; who = t; }
@@ -504,14 +529,15 @@ export class Engine {
     const p = this.pattern();
     if (this.mStep >= p.length) {
       this.mStep = 0;
-      if (this.nextPattern) {
+      const changed = !!this.nextPattern;
+      if (changed) {
         this.bank = this.nextPattern.bank;
         this.patternIndex = this.nextPattern.pattern;
         this.nextPattern = null;
         this.st.forEach(s => { s.loop = 0; });
         if (this.onPatternChange) setTimeout(() => this.onPatternChange(this.bank, this.patternIndex), Math.max(0, (T - this.ctx.currentTime) * 1000));
       }
-      this.st.forEach(s => { if (s.step !== 0) s.loop++; s.step = 0; s.nextTime = T; });
+      this.st.forEach(s => { if (s.step !== 0 && !changed) s.loop++; s.step = 0; s.nextTime = T; });
     }
     this.mStep++;
     this.mNext = T + this.baseStep() / SCALES[this.pattern().scale].f;
@@ -521,7 +547,8 @@ export class Engine {
     const s = this.st[t];
     const T = s.nextTime;
     const dur = this.baseStep() / this.trackScale(t);
-    this.playStep(t, s.step, T, dur);
+    // steps missed while the timer was frozen (phone locked, app switched) are dropped, not played in a burst
+    if (T > this.ctx.currentTime - 0.1) this.playStep(t, s.step, T, dur);
     this.queue.push({ t, step: s.step, time: T });
     s.step++;
     if (s.step >= this.trackLen(t)) { s.step = 0; s.loop++; }
@@ -580,7 +607,10 @@ export class Engine {
       }
     }
     const locks = { ...step.locks };
-    this.st[t].pending.push({ time, locks, slides });
+    const q = this.st[t].pending;
+    let at = q.length;
+    while (at > 0 && q[at - 1].time > time) at--; // micro timing can swap the order of two steps
+    q.splice(at, 0, { time, locks, slides });
     if (step.kind === 'lock') return;
     if (tr.mute) return;
     const n = Math.max(1, Math.min(8, step.count || 1));
@@ -589,28 +619,25 @@ export class Engine {
 
   // ---------- voices ----------
   trigger(t, step, time, dur = this.baseStep()) {
-    const ctx = this.ensure();
+    this.ensure();
     const tr = this.track(t);
     const s = this.st[t];
     const locks = step ? step.locks : {};
     const p = i => this.value(t, i, time, locks);
-    s.trigTime = time;
-    if (tr.lfo.some(l => l.trig === 2)) s.holdPending = true;
+    s.trigs.push(time); s.trigs.sort((x, y) => x - y);
     const c = this.chains[t];
     c.fx1.trig(time); c.fx2.trig(time);
 
     const atk = envTime(p(12)), holdV = p(13), relV = p(14);
     if (tr.machine === 'thru' || tr.machine === 'neighbor') {
-      const g = c.gate.gain, lvl = c.inGain ?? 1;
+      const g = c.gate.gain;
       g.cancelScheduledValues(time);
       g.setValueAtTime(g.value, time);
-      g.linearRampToValueAtTime(lvl, time + Math.max(0.003, atk));
-      c.gateOpen = true;
+      g.linearRampToValueAtTime(1, time + Math.max(0.003, atk));
       if (holdV < 127) {
-        const he = time + atk + envTime(holdV);
-        g.setValueAtTime(lvl, he);
+        const he = time + Math.max(0.003, atk) + envTime(holdV);
+        g.setValueAtTime(1, he);
         g.linearRampToValueAtTime(0, he + Math.max(0.005, relV < 127 ? envTime(relV) : 0.01));
-        setTimeout(() => { c.gateOpen = false; }, (he - ctx.currentTime + 0.05) * 1000);
       }
       return;
     }
@@ -642,7 +669,7 @@ export class Engine {
     if (reverse || lp < a || lp >= b - 32) loopMode = 0;
 
     // pitch, rate and timestretch
-    const pitch = Math.pow(2, (p(0) - 64) / 12);
+    const pitch = pitchRatio(p(0));
     const tstrId = tr.tstr === 1 ? (meta.tstr || 0) : [0, 0, 2, 3][tr.tstr || 0];
     let rateAbs = 1, speed = 1;
     if (tr.rateMode === 1) speed *= Math.abs(rateF); else rateAbs = Math.abs(rateF);
@@ -701,7 +728,7 @@ export class Engine {
     this.release(t, time, 0.004);
     const src = ctx.createBufferSource();
     src.buffer = buf;
-    src.playbackRate.value = Math.pow(2, (e.ptch - 64) / 12) * rateAbs;
+    src.playbackRate.value = pitchRatio(e.ptch) * rateAbs;
     if (loop) { src.loop = true; src.loopStart = loop[0]; src.loopEnd = loop[1]; }
     const env = ctx.createGain();
     const vol = ctx.createGain();
@@ -724,9 +751,8 @@ export class Engine {
     src.connect(env).connect(vol).connect(this.chains[t].input);
     if (loop) src.start(time, start); else src.start(time, start, len);
     src.stop(end + 0.05);
-    const voice = { src, env, vol, end, rateAbs, start: time };
+    const voice = { src, env, vol, end, rateAbs, gain: e.gain, start: time };
     const s = this.st[t];
-    if (!s.voices) s.voices = [];
     s.voices.push(voice);
     src.onended = () => {
       if (s.voice === voice) s.voice = null;
@@ -740,8 +766,7 @@ export class Engine {
   // that were scheduled ahead and haven't started yet (they would otherwise still play).
   release(t, time, fade) {
     const s = this.st[t];
-    const all = s.voices || (s.voice ? [s.voice] : []);
-    for (const v of all) {
+    for (const v of s.voices) {
       if (v.cutAt !== undefined && v.cutAt <= time) continue;
       try {
         if (v.start >= time) {

@@ -13,9 +13,10 @@ import { decodeTo44k, startRecording, trimSilence } from './importer.js';
 import { buildExport, encodeWav, otName } from './export.js';
 import * as lib from './library.js';
 import { bindKnobs, knobSvg } from './knob.js';
+import { bindPad, closePad, openPad, padOpen } from './valuepad.js';
 
 // Shown in the menu so you can check which version is running
-const BUILD = '2026-12-21 · v12';
+const BUILD = '2026-12-23 · v13';
 
 const $ = id => document.getElementById(id);
 const engine = new Engine();
@@ -53,7 +54,14 @@ const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;',
 let saveTimer;
 function save() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => store.saveProject(S.project).catch(e => toast('Save failed: ' + e.message)), 400);
+  saveTimer = setTimeout(flushSave, 400);
+}
+// write pending changes right now (the app is being hidden or reloaded)
+function flushSave() {
+  if (!saveTimer) return Promise.resolve();
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  return store.saveProject(S.project).catch(e => toast('Save failed: ' + e.message));
 }
 
 async function channelsFor(id) {
@@ -72,9 +80,17 @@ async function addSample(name, channels, slices) {
   return S.project.samples.length - 1;
 }
 
-async function freshProject(withDemo) {
-  await store.clearAudio();
+// copies and undo steps refer to sample slots and patterns, so they end with a project / slot change
+function resetClips() {
+  Object.assign(S, { clip: null, trigPaste: null, pageClip: null, trigUndo: null });
+  Object.assign(PS, { undo: null, tool: 'select' });
+}
+
+async function freshProject(withDemo, keepAudio = false) {
+  if (!keepAudio) await store.clearAudio();
   audioCache.clear();
+  engine.clearBuffers();
+  resetClips();
   S.project = newProject([], !withDemo);
   engine.project = S.project;
   if (withDemo) {
@@ -85,6 +101,7 @@ async function freshProject(withDemo) {
   Object.assign(S, { bank: 0, pattern: 0, track: 0, sel: null, scn: null, page: 0 });
   syncEngine();
   save();
+  await flushSave();
 }
 
 function syncEngine() {
@@ -92,8 +109,17 @@ function syncEngine() {
 }
 
 async function boot() {
+  // Never overwrite a stored project just because it could not be read this time.
+  let raw;
+  try { raw = await store.loadProject(); } catch (e) {
+    console.error(e);
+    openSheet('STORAGE NOT AVAILABLE', `<p class="note">The phone did not let Octatrick open its storage (${esc(e.message || e)}). Your project has not been changed. Close the app completely and open it again.</p><div class="row"><button id="bootRetry" class="key accent">TRY AGAIN</button></div>`);
+    $('bootRetry').onclick = () => location.reload();
+    return;
+  }
   let p = null;
-  try { p = migrate(await store.loadProject()); } catch (e) { console.warn(e); }
+  try { p = migrate(raw); } catch (e) { console.warn(e); }
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   engine.ensure();
   if (p) {
     S.project = p;
@@ -103,6 +129,10 @@ async function boot() {
       if (ch) engine.setBuffer(s.id, ch);
     }
     save();
+  } else if (raw) {
+    await store.keepBroken(raw);
+    await freshProject(true, true);
+    toast('Your saved project could not be read. A copy was kept on this phone; the demo is loaded instead.', 9000);
   } else {
     await freshProject(true);
   }
@@ -135,6 +165,7 @@ function buildStatic() {
 }
 
 function renderAll() {
+  closePad();
   renderHeader(); renderTracks(); renderGrid(); renderStepbar(); renderScenes(); renderParams();
 }
 
@@ -349,7 +380,7 @@ function renderParams() {
   const st = S.sel !== null ? patTrack().steps[S.sel] : null;
   const sc = editScene();
   let html = '';
-  if (S.setup) { $('sliders').innerHTML = setupHtml(t); return; }
+  if (S.setup) { $('sliders').innerHTML = setupHtml(t); if (padOpen()) markPad(); return; }
   if (S.tab === 'REC') { $('sliders').innerHTML = ''; return; }
   if (S.tab === 'MIX') {
     const xlv = sc ? sc.xlv[S.track] : undefined;
@@ -363,13 +394,61 @@ function renderParams() {
       let v = getParam(t, i), locked = false, sceneSet = false;
       if (st && st.locks[i] !== undefined) { v = st.locks[i]; locked = true; }
       if (sc && sc.tracks[S.track][i] !== undefined) { v = sc.tracks[S.track][i]; sceneSet = true; }
-      const max = i === 1 && t.sliceMode && sliceCount(t) && (t.machine === 'flex' || t.machine === 'static') ? sliceCount(t) - 1 : 127;
-      const disp = i === 1 && max < 127 ? `SL ${Math.min(v, max) + 1}` : info.f ? info.f(v) : String(v);
-      const bip = max === 127 && info.d === 64 && !!info.f && String(info.f(64)) === '0';
-      html += sliderHtml(i, info.l, Math.min(v, max), max, disp, { locked, editing: S.sel !== null, scene: !!sc, sceneSet, def: max === 127 ? info.d : 0, bip });
+      const { min, max, fmt, sliced } = paramRange(t, i);
+      const bip = !sliced && info.d === 64 && String(fmt(64)) === '0';
+      html += sliderHtml(i, info.l, Math.min(v, max), max, fmt(Math.min(v, max)), { locked, editing: S.sel !== null, scene: !!sc, sceneSet, def: sliced ? 0 : info.d, bip,
+        min, snap: info.snap, ends: [fmt(min), fmt(max)] });
     }
   }
   $('sliders').innerHTML = html;
+  if (padOpen()) markPad();
+}
+
+// range and display of parameter i on track t (STRT picks a slice in slice mode)
+function paramRange(t, i) {
+  const info = paramInfo(t, i);
+  const sliced = i === 1 && t.sliceMode && sliceCount(t) > 0 && (t.machine === 'flex' || t.machine === 'static');
+  if (sliced) return { sliced, min: 0, max: sliceCount(t) - 1, fmt: v => `SL ${v + 1}` };
+  return { sliced, min: info.min || 0, max: info.max || 127, fmt: info.f || String };
+}
+
+// ---------- exact values (value pad) ----------
+let padSel = '';
+const padInput = () => $('sliders').querySelector(padSel);
+function markPad() {
+  const inp = padInput();
+  if (!inp) { closePad(); return; }
+  $('sliders').querySelectorAll('.padtarget').forEach(x => x.classList.remove('padtarget'));
+  inp.parentElement.classList.add('padtarget');
+}
+function padFor(inp) {
+  const setup = inp.dataset.setup;
+  const id = inp.dataset.param;
+  if (id === 'level' && S.sel !== null) return; // LEVEL can't be locked to a step
+  padSel = setup ? `[data-setup="${setup}"]` : `[data-param="${id}"]`;
+  const t = trk();
+  const isParam = !setup && id !== 'level';
+  const info = isParam ? paramInfo(t, Number(id)) : {};
+  const { fmt } = isParam ? paramRange(t, Number(id)) : { fmt: String };
+  const box = inp.parentElement;
+  const kn = box.querySelector('.kn');
+  const label = setup ? box.querySelector('span').firstChild.textContent.trim() : box.querySelector('.kname').textContent;
+  const where = S.sel !== null ? ` · STEP ${S.sel + 1}` : S.scn ? ` · SCENE ${S.scn}` : '';
+  openPad({
+    title: `T${S.track + 1} ${label}${where}`, unit: info.unit, fmt,
+    min: Number(inp.min || 0), max: Number(inp.max), def: kn && kn.dataset.def !== undefined ? Number(kn.dataset.def) : undefined,
+    big: info.snap || 10,
+    get: () => { const x = padInput(); return x ? Number(x.value) : 0; },
+    set: (v, final) => {
+      const x = padInput();
+      if (!x) { closePad(); return; }
+      x.value = String(v);
+      x.dispatchEvent(new Event('input', { bubbles: true }));
+      if (final) x.dispatchEvent(new Event('change', { bubbles: true }));
+    },
+    mark: markPad,
+  });
+  box.scrollIntoView({ block: 'end' }); // scroll-margin keeps it above the pad
 }
 
 // SETUP pages: values live in the part (not lockable), like on the Octatrack
@@ -427,9 +506,10 @@ function sliderHtml(id, label, v, max, disp, o) {
   const cls = [o.locked && 'locked', o.editing && 'editing', o.scene && 'scene', o.sceneSet && 'sceneset', o.dim && 'dim'].filter(Boolean).join(' ');
   const x = o.locked || o.sceneSet ? `<span class="x" data-unlock="${id}">✕</span>` : '';
   return `<div class="prm knob ${cls}"><span class="kname">${label}</span>
-    <div class="kn" ${o.def !== undefined ? `data-def="${o.def}"` : ''} data-bip="${o.bip ? 1 : 0}">${knobSvg(v / (max || 1), o.bip)}</div>
-    <span class="kval"><b>${esc(disp)}</b>${x}</span>
-    <input class="kinp" type="range" min="0" max="${max}" value="${v}" data-param="${id}" tabindex="-1"></div>`;
+    <div class="kn" ${o.def !== undefined ? `data-def="${o.def}"` : ''} ${o.snap ? `data-snap="${o.snap}"` : ''} data-bip="${o.bip ? 1 : 0}">${knobSvg((v - (o.min || 0)) / ((max - (o.min || 0)) || 1), o.bip)}</div>
+    <span class="kends"><i>${esc((o.ends || [0, max])[0])}</i><i>${esc((o.ends || [0, max])[1])}</i></span>
+    <span class="kval"><button class="kv" aria-label="Type ${label}"><b>${esc(disp)}</b></button>${x}</span>
+    <input class="kinp" type="range" min="${o.min || 0}" max="${max}" value="${v}" data-param="${id}" tabindex="-1"></div>`;
 }
 
 // playhead
@@ -476,7 +556,8 @@ function longPress(el, selector, onTap, onHold, ms = 380) {
 function bind() {
   // audio unlock / iOS recovery after the app was in the background
   for (const ev of ['pointerdown', 'touchend', 'click', 'keydown']) document.addEventListener(ev, () => engine.wake(), { passive: true, capture: true });
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') engine.checkAlive(); else save(); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') engine.checkAlive(); else flushSave(); });
+  window.addEventListener('pagehide', () => flushSave());
   window.addEventListener('pageshow', () => engine.checkAlive());
   engine.onRebuild = () => { if (LIB.previewer) { LIB.previewer.stop(); LIB.previewer = null; } renderHeader(); };
 
@@ -493,7 +574,7 @@ function bind() {
     const d = e.target.dataset.bpm;
     if (d) S.project.bpm = Math.max(30, Math.min(300, Math.round(S.project.bpm) + Number(d)));
     else if (e.target.id === 'bpmVal') {
-      const v = parseFloat(prompt('Tempo (30–300 BPM)', S.project.bpm));
+      const v = parseFloat(String(prompt('Tempo (30–300 BPM)', S.project.bpm) || '').replace(',', '.'));
       if (v >= 30 && v <= 300) S.project.bpm = Math.round(v * 10) / 10;
     }
     renderHeader(); save();
@@ -588,7 +669,7 @@ function bind() {
   $('sceneEdit').onclick = () => {
     S.scn = S.scn === null ? 'A' : S.scn === 'A' ? 'B' : null;
     if (S.scn) S.sel = null;
-    if (S.scn) toast(`Editing scene ${S.scn === 'A' ? part().sceneA + 1 : part().sceneB + 1}: move sliders to lock values to the scene`);
+    if (S.scn) toast(`Editing scene ${S.scn === 'A' ? part().sceneA + 1 : part().sceneB + 1}: turn knobs to lock values to the scene`);
     renderAll();
   };
 
@@ -597,11 +678,13 @@ function bind() {
     if (!b) return;
     if (b.dataset.tab === S.tab) S.setup = !S.setup && S.tab !== 'MIX';
     else { S.tab = b.dataset.tab; S.setup = false; }
+    closePad();
     renderHeader(); renderParams();
   };
 
   // sliders
   bindKnobs($('sliders'));
+  bindPad();
   $('sliders').addEventListener('input', e => {
     if (e.target.dataset.setup) { applySetup(e.target); return; }
     const id = e.target.dataset.param;
@@ -623,9 +706,7 @@ function bind() {
       if (!steps[S.sel]) steps[S.sel] = newStep('lock');
       steps[S.sel].locks[i] = v;
     } else setParam(t, i, v);
-    const info = paramInfo(t, i);
-    const sliced = i === 1 && Number(e.target.max) < 127;
-    e.target.parentElement.querySelector('b').textContent = sliced ? `SL ${v + 1}` : info.f ? info.f(v) : String(v);
+    e.target.parentElement.querySelector('b').textContent = paramRange(t, i).fmt(v);
     if (S.sel !== null) e.target.parentElement.classList.add('locked');
     if (sc) e.target.parentElement.classList.add('sceneset');
     save();
@@ -641,6 +722,13 @@ function bind() {
     renderParams();
   });
   $('sliders').addEventListener('click', e => {
+    const typed = e.target.closest('.kv') || (e.target.closest('.sprm b'));
+    if (typed) {
+      e.preventDefault();
+      const inp = typed.closest('.prm, .sprm').querySelector('input[type=range]');
+      if (inp) padFor(inp);
+      return;
+    }
     const id = e.target.dataset && e.target.dataset.unlock;
     if (id === undefined) return;
     e.preventDefault();
@@ -657,13 +745,6 @@ function bind() {
       const st = S.sel !== null ? patTrack().steps[S.sel] : null;
       editSample(st && st.locks.slot !== undefined ? st.locks.slot : trk().sample);
     }
-    if (e.target.closest('#sliceBtn')) {
-      const t = trk();
-      if (!t.sliceMode && !sliceCount(t)) toast('This sample has no slices yet — set them in SAMPLES');
-      t.sliceMode = !t.sliceMode;
-      setParam(t, 1, 0);
-      renderParams(); save();
-    }
     if (e.target.closest('#linLocks')) placeSliceLocks(trk().sample, 'linear');
     if (e.target.closest('#rndLocks')) placeSliceLocks(trk().sample, 'random');
     if (e.target.closest('#muteBtn')) { trk().mute = !trk().mute; renderTracks(); renderParams(); save(); }
@@ -678,8 +759,7 @@ function bind() {
         try { await engine.enableInput(); } catch (err) { toast('Microphone not available: ' + err.message); }
       }
       renderTracks();
-    } else if (el.id === 'lenModeSel') t.lenMode = Number(el.value);
-    else if (el.id === 'fxSel') setFxType(t, S.tab === 'FX1' ? 1 : 2, Number(el.value));
+    } else if (el.id === 'fxSel') setFxType(t, S.tab === 'FX1' ? 1 : 2, Number(el.value));
     else if (el.dataset.lfo !== undefined) t.lfo[Number(el.dataset.lfo)][el.dataset.f] = Number(el.value);
     save(); renderParams();
   });
@@ -898,8 +978,9 @@ function openHelp() {
     <p><b>Structure</b> like the Octatrack: 16 <b>banks</b> (A–P), each with 16 <b>patterns</b> and 4 <b>parts</b>. A pattern holds the trigs; the part it uses holds the track sounds, FX settings and scenes.</p>
     <p><b>Tracks T1–T8</b>: tap to select, hold to mute. Machines: <b>FLEX</b> / <b>STATIC</b> (samples), <b>THRU</b> (microphone input), <b>NEIGHBOR</b> (processes the previous track).</p>
     <p><b>Pages</b>: SRC (PTCH, STRT, LEN, RATE, RTRG, RTIM), AMP (ATK, HOLD, REL, VOL, BAL), LFO (3 LFOs with destination, wave, multiplier, trig mode), FX1/FX2 (filter, EQ, DJ EQ, phaser, flanger, chorus, spatializer, comb filter, compressor, lo-fi; FX2 also has delay and plate, spring and dark reverbs), MIX (level, mute).</p>
-    <p><b>Steps</b>: tap = trig. <b>Hold a step</b> to edit it: sliders now set <b>parameter locks</b> (green), plus trig type (TRIG / LOCK TRIG), <b>condition</b>, <b>µTIME</b> (micro timing), trig <b>count</b> and <b>SLIDE</b>.</p>
-    <p><b>Scenes</b>: pick scene A and B, then move the <b>crossfader</b>. Tap <b>SCN</b> to edit scene A (again for B): sliders then lock values into the scene (purple); MIX › LEVEL sets the scene volume (XLV).</p>
+    <p><b>Knobs</b>: drag up/down, slowly for fine steps; double-tap = default. <b>Tap the value</b> under a knob to type it or step it with − / +. PTCH goes from −12 to +12 semitones: dragging moves in whole semitones, the value pad in steps of 0.2.</p>
+    <p><b>Steps</b>: tap = trig. <b>Hold a step</b> to edit it: knobs now set <b>parameter locks</b> (green), plus trig type (TRIG / LOCK TRIG), <b>condition</b>, <b>µTIME</b> (micro timing), trig <b>count</b> and <b>SLIDE</b>.</p>
+    <p><b>Scenes</b>: pick scene A and B, then move the <b>crossfader</b>. Tap <b>SCN</b> to edit scene A (again for B): knobs then lock values into the scene (purple); MIX › LEVEL sets the scene volume (XLV).</p>
     <p><b>Setup pages</b>: tap the active page (SRC, AMP, LFO, FX1, FX2) again — like double-pressing it on the Octatrack — for its SETUP: LOOP, SLIC, LEN, RATE, TSTR, TSNS; AMP envelope; LFO destinations; effect setups.</p>
     <p><b>Audio editor</b> (✂ EDIT on SRC, or ✂ in Project samples): TRIM start/end/loop point, SLICE (grid, add, delete, auto, drag markers), ATTRIBUTES (loop mode, timestretch, trig quant, gain, original tempo).</p>
     <p><b>REC</b> page: record the mic, a track or MAIN (resampling) into the track's buffer R1–R8. USE plays it, SAVE keeps it (project + library). Recorder trigs: select a step, tap ● REC in the step bar. Tap REC again for REC SETUP.</p>
@@ -1336,7 +1417,7 @@ async function storeRecording(n, ch) {
   await store.saveAudio(id, ch);
   audioCache.set(id, ch);
   engine.setBuffer(id, ch);
-  if (old) { store.deleteAudio(old.id).catch(() => {}); audioCache.delete(old.id); engine.buffers.delete(old.id); }
+  if (old) { store.deleteAudio(old.id).catch(() => {}); audioCache.delete(old.id); engine.dropBuffer(old.id); }
   const set = engine.track(n).rec;
   S.project.rec[n] = normalizeSample({ id, name: `R${n + 1}`, frames: ch[0].length, channels: ch.length, slices: [], loopMode: set.loop ? 1 : 0 });
   save();
@@ -1467,9 +1548,8 @@ function assignSample(i, lockMode) {
 
 async function deleteSample(i) {
   const s = S.project.samples[i];
+  resetClips(); // they hold the old slot numbers
   S.project.samples.splice(i, 1);
-  await store.deleteAudio(s.id);
-  audioCache.delete(s.id);
   const fix = v => (v >= REC_BASE ? v : v === i ? -1 : v > i ? v - 1 : v);
   forEachTrack(t => { t.sample = fix(t.sample); });
   for (const b of S.project.banks) if (b) for (const p of b.patterns) for (const tr of p.tracks) for (const st of Object.values(tr.steps)) {
@@ -1479,6 +1559,10 @@ async function deleteSample(i) {
     }
   }
   save();
+  await flushSave(); // the project no longer uses it: now the audio can go
+  audioCache.delete(s.id);
+  engine.dropBuffer(s.id);
+  await store.deleteAudio(s.id);
 }
 
 function openExport() {
@@ -1522,7 +1606,11 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
   const hadController = !!navigator.serviceWorker.controller;
   let reloaded = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (hadController && !reloaded) { reloaded = true; save(); setTimeout(() => location.reload(), 300); }
+    if (!hadController || reloaded) return;
+    // don't interrupt playing or recording; the update then loads at the next start
+    if (engine.playing || engine.st.some((_, n) => engine.recState(n) === 'rec')) { toast('Update ready — it loads the next time you open the app', 5000); return; }
+    reloaded = true;
+    flushSave().finally(() => location.reload());
   });
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => {});
 }

@@ -16,7 +16,7 @@ runs full-screen and offline. Everything is saved on the phone automatically.
   (in any bank) as you like to paste into them; ↶ undoes the last paste or clear. Parts and single
   tracks can be copied and pasted too
 - **All parameter pages** per track:
-  - Parameters are knobs: drag up/down (or sideways) to turn, slow drags are finer, double-tap resets to the default; a locked value lights green.
+  - Parameters are knobs: drag up/down (or sideways) to turn, slow drags are finer, double-tap resets to the default; tap the value under a knob to type it or step it exactly. PTCH is −12 to +12 semitones like on the Octatrack (drag = semitones, value pad = 0.2 steps); a locked value lights green.
   - **SRC** – PTCH, STRT, LEN, RATE, RTRG, RTIM (Flex/Static), Thru and Neighbor inputs, slice mode, length mode (retrigs are monophonic: a new trig cuts any pending retrigs of the previous one)
   - **AMP** – ATK, HOLD, REL, VOL, BAL
   - **LFO** – 3 LFOs with speed and depth, plus destination (any parameter), waveform, multiplier and trig mode

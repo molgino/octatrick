@@ -75,6 +75,8 @@ export class Engine {
       this.recReady = this.ctx.audioWorklet
         ? this.ctx.audioWorklet.addModule(new URL('./rec-worklet.js', import.meta.url)).then(() => true, () => false)
         : Promise.resolve(false);
+      this.preBus = this.ctx.createGain(); // prelisten
+      this.preBus.connect(this.master);
       this.recSink = this.ctx.createGain();
       this.recSink.gain.value = 0;
       this.recSink.connect(this.ctx.destination);
@@ -854,7 +856,7 @@ export class Engine {
     if (this.pv) { try { this.pv.stop(); } catch (e) { /* */ } }
     const src = ctx.createBufferSource();
     src.buffer = this.buffers.get(s.id);
-    src.connect(this.master);
+    src.connect(this.preBus);
     src.start();
     this.pv = src;
     return src;

@@ -177,7 +177,7 @@ export async function openEditor(index, project, deps) {
     if (loop) { src.loop = true; src.loopStart = (ED.auditionLoop ? a : lp) / SR; src.loopEnd = b / SR; }
     const gn = ctx.createGain();
     gn.gain.value = Math.pow(10, (s.gain - 48) / 40);
-    src.connect(gn).connect(engine.master);
+    src.connect(gn).connect(engine.preBus);
     if (loop) src.start(0, st / SR); else src.start(0, st / SR, (b - st) / SR);
     player = { src, gn, t0: ctx.currentTime, st, a: loop ? (ED.auditionLoop ? a : lp) : a, b, loop };
     src.onended = () => { if (player && player.src === src) { player = null; renderTransport(); } };

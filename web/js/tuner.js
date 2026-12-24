@@ -43,7 +43,14 @@ export function detectPitch(x, rate) {
     r = { lag: period, v: m.v };
   }
   const f = rate / r.lag;
-  return f >= FMIN && f <= FMAX ? f : 0;
+  if (!(f >= FMIN && f <= FMAX)) return 0;
+  // the parts of a chord repeat together too, at a low note nobody plays: f itself must be there
+  let re = 0, im = 0, sq = 0;
+  for (let i = 0; i < x.length; i++) {
+    const v = (x[i] - mean) * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / x.length)), a = (2 * Math.PI * f * i) / rate;
+    re += v * Math.cos(a); im += v * Math.sin(a); sq += v * v;
+  }
+  return Math.hypot(re, im) / Math.sqrt(sq * x.length) > 0.02 ? f : 0;
 }
 
 export function noteOf(f) {
@@ -51,45 +58,80 @@ export function noteOf(f) {
   return { midi: k, name: NAMES[((k % 12) + 12) % 12], octave: Math.floor(k / 12) - 1, cents: Math.round((n - k) * 100) };
 }
 
+// Second opinion for chords, layered sounds and loops: the strongest note in the spectrum (dB values).
+export function strongestNote(db, binHz) {
+  const at = f => { const k = Math.round(f / binHz); return Math.max(db[k - 1], db[k], db[k + 1]); };
+  let best = 0, top = 0;
+  for (let k = Math.ceil(38 / binHz); k < 2100 / binHz && k < db.length - 2; k++) {
+    if (!(db[k] > -75 && db[k] >= db[k - 1] && db[k] > db[k + 1])) continue;
+    // it has to stand out from its surroundings, or it is only noise
+    const around = Array.from(db.subarray(Math.max(1, Math.floor(k / 1.4) - 6), Math.ceil(k * 1.4) + 6)).sort((a, b) => a - b);
+    if (db[k] - around[around.length >> 1] < 14) continue;
+    const a = db[k - 1], b = db[k], c = db[k + 1];
+    const f = (k + (0.5 * (a - c)) / (a - 2 * b + c)) * binHz;
+    let sum = 0;
+    for (let h = 1; h <= 6; h++) if (h * f < binHz * (db.length - 2)) sum += Math.pow(10, Math.min(0, at(h * f)) / 20) * Math.pow(0.6, h - 1);
+    if (sum > top) { top = sum; best = f; }
+  }
+  return best;
+}
+
 export function setupTuner(el, engine, track) {
   const x = new Float32Array(SIZE);
-  let node = null, src = null, ctx = null, last = 0, heard = 0;
+  let node = null, wide = null, db = null, srcs = [], ctx = null, last = 0, heard = -1e9, sound = -1e9;
   el.innerHTML = '<b>—</b><span><i></i></span>';
   const [text, needle] = [el.querySelector('b'), el.querySelector('i')];
-  const clear = () => { text.textContent = '—'; el.classList.remove('live', 'tuned'); el.setAttribute('aria-label', 'Tuner: no note'); heard = last = 0; };
+  const show = t => { if (text.textContent !== t) text.textContent = t; };
+  const clear = () => { show('—'); el.classList.remove('live', 'tuned'); el.setAttribute('aria-label', 'Tuner: no sound'); last = 0; heard = sound = -1e9; };
 
   function follow() {
-    const want = engine.ctx && engine.chains ? engine.chains[track()].input : null;
-    if (want === src) return;
-    if (src) try { src.disconnect(node); } catch (e) { /* old audio context */ }
-    if (want && ctx !== engine.ctx) {
+    const c = engine.ctx && engine.chains ? engine.chains[track()] : null;
+    // the track's voices, its Thru / Neighbor input (also between trigs), and prelisten
+    const want = c ? [c.input, c.inVol, engine.preBus] : [];
+    if (want.length === srcs.length && want.every((n, i) => n === srcs[i])) return;
+    for (const n of srcs) for (const a of [node, wide]) try { n.disconnect(a); } catch (e) { /* old audio context */ }
+    if (c && ctx !== engine.ctx) {
       ctx = engine.ctx;
-      node = ctx.createAnalyser();
-      node.fftSize = SIZE;
       const mute = ctx.createGain(); // some browsers only run nodes that lead to the output
       mute.gain.value = 0;
-      node.connect(mute).connect(ctx.destination);
+      mute.connect(ctx.destination);
+      node = ctx.createAnalyser(); node.fftSize = SIZE; node.connect(mute);
+      wide = ctx.createAnalyser(); wide.fftSize = SIZE * 4; wide.smoothingTimeConstant = 0; wide.connect(mute);
+      db = new Float32Array(wide.frequencyBinCount);
     }
-    src = want;
-    if (src) src.connect(node);
+    srcs = want;
+    for (const n of srcs) { n.connect(node); n.connect(wide); }
     clear();
   }
   setInterval(() => {
     if (document.hidden) return;
     follow();
-    if (!src || ctx.state !== 'running') return;
+    if (!srcs.length || ctx.state !== 'running') return;
+    const now = performance.now();
     node.getFloatTimeDomainData(x);
-    const f = detectPitch(x, ctx.sampleRate);
+    let peak = 0;
+    for (const v of x) peak = Math.max(peak, Math.abs(v));
+    if (peak > QUIET) sound = now;
+    let f = 0, sure = false;
+    if (peak > QUIET) {
+      f = detectPitch(x, ctx.sampleRate);
+      sure = !!f;
+      if (!f) { wide.getFloatFrequencyData(db); f = strongestNote(db, ctx.sampleRate / wide.fftSize); }
+    }
     // two readings in a row must agree, so attacks don't flash wrong notes
     if (f && last && Math.abs(12 * Math.log2(f / last)) < 0.5) {
       const n = noteOf(f);
-      text.textContent = `${n.name}${n.octave}`;
+      show(`${sure ? '' : '~'}${n.name}${n.octave}`);
       needle.style.left = `${50 + n.cents}%`;
       el.classList.add('live');
-      el.classList.toggle('tuned', Math.abs(n.cents) <= 5);
-      el.setAttribute('aria-label', `Tuner: ${n.name}${n.octave}, ${n.cents} cents`);
-      heard = performance.now();
-    } else if (performance.now() - heard > 250) el.classList.remove('live', 'tuned'); // the last note stays, dimmed
+      el.classList.toggle('tuned', sure && Math.abs(n.cents) <= 5);
+      el.setAttribute('aria-label', `Tuner: ${sure ? '' : 'about '}${n.name}${n.octave}, ${n.cents} cents`);
+      heard = now;
+    } else if (now - heard > 250) {
+      el.classList.remove('live', 'tuned'); // the last note stays, dimmed
+      // sound arrives, but there is no note in it
+      if (now - sound < 100 && now - heard > 1500) { show('···'); el.setAttribute('aria-label', 'Tuner: sound without a clear note'); }
+    }
     last = f;
   }, 60);
 }

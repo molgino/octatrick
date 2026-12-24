@@ -15,10 +15,11 @@ import * as lib from './library.js';
 import { bindKnobs, knobSvg } from './knob.js';
 import { makeBackup, openBackup } from './backup.js';
 import { L, setupLive } from './live.js';
+import { setupTuner } from './tuner.js';
 import { bindPad, closePad, openPad, padOpen } from './valuepad.js';
 
 // Shown in the menu so you can check which version is running
-const BUILD = '2026-12-24 · v14';
+const BUILD = '2026-12-24 · v15';
 
 const $ = id => document.getElementById(id);
 const engine = new Engine();
@@ -192,6 +193,7 @@ async function boot() {
   };
   buildStatic();
   renderAll();
+  setupTuner($('tuner'), engine, () => S.track);
   requestAnimationFrame(frame);
   window.octatrick = { S, engine }; // for debugging from the console
 }
@@ -1151,6 +1153,7 @@ function openHelp() {
     <p><b>Scenes</b>: pick scene A and B, then move the <b>crossfader</b>. Tap <b>SCN</b> to edit scene A (again for B): knobs then lock values into the scene (purple); MIX › LEVEL sets the scene volume (XLV).</p>
     <p><b>Setup pages</b>: tap the active page (SRC, AMP, LFO, FX1, FX2) again — like double-pressing it on the Octatrack — for its SETUP: LOOP, SLIC, LEN, RATE, TSTR, TSNS; AMP envelope; LFO destinations; effect setups.</p>
     <p><b>Playing and recording</b>: TRACKS, NOTES and SLICES turn the steps into pads. Tap <b>●</b> and ▶, then play: hits become trigs (NOTES and SLICES with a pitch or slice lock). Turning a knob while recording writes parameter locks to the steps that pass. QUANTIZE off keeps your timing as µTIME, CLICK is a metronome, ↶ TAKE removes everything since you tapped ●.</p>
+    <p><b>Tuner</b> (top display): the note the selected track is playing, before effects. The needle shows how far it is off: left is flat, right is sharp, green is in tune. A dimmed note is the last one heard; drums, noise and chords often have no clear note.</p>
     <p><b>Projects</b> (☰ › Projects): keep several, duplicate them, and make backup files you can open again.</p>
     <p><b>Audio editor</b> (✂ on SRC, or ✂ in Project samples): TRIM start/end/loop point, SLICE (grid, add, delete, auto, drag markers), ATTRIBUTES (loop mode, timestretch, trig quant, gain, original tempo).</p>
     <p><b>REC</b> page: record the mic, a track or MAIN (resampling) into the track's buffer R1–R8. USE plays it, SAVE keeps it (project + library). Recorder trigs: select a step, tap ● REC in the step bar. Tap REC again for REC SETUP.</p>

@@ -1,11 +1,11 @@
 // Offline cache for the app shell. Bump VERSION (and BUILD in js/app.js) when files change.
 // Network first, always revalidated with the server (cache: 'no-cache'), so a new deploy is picked
 // up on the next start; the cached copy is only used offline.
-const VERSION = 'octatrick-v14';
+const VERSION = 'octatrick-v15';
 const FILES = [
   './', 'index.html', 'style.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png',
   'js/app.js', 'js/engine.js', 'js/model.js', 'js/kit.js', 'js/store.js', 'js/export.js', 'js/importer.js', 'js/fx.js',
-  'js/lofi-worklet.js', 'js/rec-worklet.js', 'js/library.js', 'js/editor.js', 'js/stretch.js', 'js/knob.js', 'js/valuepad.js', 'js/backup.js', 'js/live.js',
+  'js/lofi-worklet.js', 'js/rec-worklet.js', 'js/library.js', 'js/editor.js', 'js/stretch.js', 'js/knob.js', 'js/valuepad.js', 'js/backup.js', 'js/live.js', 'js/tuner.js',
   'pkg/ot_bridge.js', 'pkg/ot_bridge_bg.wasm',
 ];
 self.addEventListener('install', e => e.waitUntil(

@@ -66,6 +66,7 @@ runs full-screen and offline. Everything is saved on the phone automatically.
 - **Pads and live recording**: TRACKS, NOTES (−12…+12 semitones) and SLICES turn the steps into pads. With
   **●** on and the sequencer running, hits become trigs (with pitch or slice locks) and knob moves become
   parameter locks. QUANTIZE (off keeps the timing as micro-timing), CLICK (metronome), ↶ TAKE (undo)
+- **Tuner** in the top display: note and cents of the selected track's sound, before effects
 - **Projects**: keep several on the phone, switch, duplicate, delete, and make **backup files** (project and
   samples in one ZIP) that open again in Octatrick on any phone
 - **Export to Octatrack**: one ZIP with everything the Octatrack needs

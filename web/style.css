@@ -515,3 +515,15 @@ body.padopen { padding-bottom: 350px; }
   .prm.knob .kv { min-height: 25px; }
   .sliders { row-gap: 1px; }
 }
+
+/* tuner in the top display */
+.top { gap: 6px; }
+.top .name { font-size: 14px; letter-spacing: .02em; min-width: 0; padding-left: 4px; padding-right: 0; }
+.tuner { flex: 0 0 56px; text-align: center; color: var(--lcd-dim); }
+.tuner b { display: block; font-size: 17px; line-height: 20px; }
+.tuner span { display: block; position: relative; height: 7px; margin: 1px 3px 0; border-bottom: 1px solid var(--lcd-dim); background: linear-gradient(var(--lcd-dim), var(--lcd-dim)) center / 1px 100% no-repeat; }
+.tuner i { position: absolute; left: 50%; bottom: 0; width: 3px; height: 7px; margin-left: -1.5px; background: var(--trig); visibility: hidden; }
+.tuner.live { color: var(--lcd-text); }
+.tuner.live i { visibility: visible; }
+.tuner.tuned b { color: #6fe38a; }
+.tuner.tuned i { background: #6fe38a; }

@@ -29,6 +29,7 @@ export class Engine {
     this.nextPattern = null; // {bank, pattern}
     this.playing = false;
     this.fill = false;
+    this.song = null;         // {list: [{bank, pattern, plays}], i, n, fill}: plays the sections in a row
     this.xfade = 0;           // crossfader 0 (A) .. 1 (B)
     this.queue = [];
     this.uiSteps = new Array(TRACKS).fill(-1);
@@ -481,8 +482,34 @@ export class Engine {
     this.schedule();
   }
 
+  // Play sections one after another. FILL is on during the last round of each section.
+  startSong(list, i = 0) {
+    this.bank = list[i].bank;
+    this.patternIndex = list[i].pattern;
+    this.song = { list, i, n: 0, fill: false };
+    this.songFill();
+    this.start();
+  }
+  songFill() {
+    const g = this.song;
+    g.fill = g.i < g.list.length - 1 && g.n === g.list[g.i].plays - 1;
+  }
+  // the pattern has come round: next round, next section, or the end (returns false)
+  songTick() {
+    const g = this.song;
+    if (this.nextPattern) { this.song = null; return true; } // cued by hand: leave the song
+    if (++g.n >= g.list[g.i].plays) {
+      if (++g.i >= g.list.length) return false;
+      g.n = 0;
+      this.nextPattern = { bank: g.list[g.i].bank, pattern: g.list[g.i].pattern };
+    }
+    this.songFill();
+    return true;
+  }
+
   stop() {
     this.playing = false;
+    this.song = null;
     this.st.forEach(s => { s.live = null; s.skip = null; });
     this.nextPattern = null;
     clearInterval(this.timer);
@@ -524,7 +551,7 @@ export class Engine {
       let tmin = this.mNext, who = -1;
       for (let t = 0; t < TRACKS; t++) if (this.st[t].nextTime < tmin - 1e-9) { tmin = this.st[t].nextTime; who = t; }
       if (tmin >= until) break;
-      if (who < 0) this.masterTick(); else this.trackTick(who);
+      if (who < 0) { if (this.masterTick() === false) return; } else this.trackTick(who);
     }
   }
 
@@ -532,6 +559,12 @@ export class Engine {
     const T = this.mNext;
     const p = this.pattern();
     if (this.mStep >= p.length) {
+      if (this.song && !this.songTick()) { // the song is over: let the last steps sound, then stop
+        clearInterval(this.timer);
+        const g = this.song;
+        setTimeout(() => { if (this.song === g) { this.stop(); if (this.onSongEnd) this.onSongEnd(); } }, Math.max(0, (T - this.ctx.currentTime) * 1000));
+        return false;
+      }
       this.mStep = 0;
       const changed = !!this.nextPattern;
       if (changed) {
@@ -622,8 +655,8 @@ export class Engine {
     const s = this.st[t];
     let r;
     switch (cond) {
-      case 1: r = this.fill; break;
-      case 2: r = !this.fill; break;
+      case 1: r = this.fill || !!(this.song && this.song.fill); break;
+      case 2: r = !(this.fill || (this.song && this.song.fill)); break;
       case 3: return s.lastCond;
       case 4: return !s.lastCond;
       case 5: r = t > 0 ? this.st[t - 1].lastCond : false; break;

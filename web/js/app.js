@@ -1,5 +1,5 @@
 import { Engine } from './engine.js';
-import { factoryKit } from './kit.js';
+import { factoryKit, padSound } from './kit.js';
 import {
   BANK_LETTERS, CONDITIONS, COND_BY_ID, FX, FX1_TYPES, FX2_TYPES, LFO_MULTS, LFO_TRIGS, LFO_WAVES,
   MACHINES, MACHINE_KEYS, MAX_SLOTS, PAGES, PARTS, SCALES, SCENES, TRACKS,
@@ -16,10 +16,11 @@ import { bindKnobs, knobSvg } from './knob.js';
 import { makeBackup, openBackup } from './backup.js';
 import { L, setupLive } from './live.js';
 import { setupTuner } from './tuner.js';
+import { buildFromStyle, checkFin, setupFinisher, styleOf } from './finisher.js';
 import { bindPad, closePad, openPad, padOpen } from './valuepad.js';
 
 // Shown in the menu so you can check which version is running
-const BUILD = '2026-12-24 · v16';
+const BUILD = '2026-12-24 · v17';
 
 const $ = id => document.getElementById(id);
 const engine = new Engine();
@@ -137,6 +138,19 @@ async function freshProject(withDemo) {
   await flushSave();
 }
 
+// a new project with a full arrangement in the given style (track finisher)
+async function styleProject(style) {
+  await flushSave();
+  const p = newProject([], false);
+  p.id = uid();
+  p.name = await freeName(styleOf(style).name);
+  await adopt(p);
+  for (const k of [...factoryKit(), padSound()]) p.samples[await addSample(k.name, [k.data], k.slices)].lib = 'factory:' + k.name;
+  buildFromStyle(p, style);
+  save();
+  await flushSave();
+}
+
 const busyRecording = () => engine.st.some((_, n) => engine.recState(n) === 'rec');
 
 async function openProject(id) {
@@ -145,6 +159,7 @@ async function openProject(id) {
   let p = null;
   try { p = migrate(await store.loadProject(id)); } catch (e) { console.warn(e); }
   if (!p) { toast('This project cannot be read. It was left unchanged.', 5000); return false; }
+  checkFin(p);
   await adopt(p);
   return true;
 }
@@ -174,6 +189,7 @@ async function boot() {
   try { p = migrate(raw); } catch (e) { console.warn(e); }
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   if (p) {
+    checkFin(p);
     if (legacy) { p.id = uid(); p.changed = Date.now(); await store.saveProject(p); }
     await adopt(p);
   } else {
@@ -183,6 +199,7 @@ async function boot() {
   }
   syncEngine();
   engine.onPatternChange = (b, i) => { S.bank = b; S.pattern = i; S.sel = null; renderAll(); };
+  engine.onSongEnd = () => { renderHeader(); finisher.tick(); };
   engine.onRecorded = (n, ch) => storeRecording(n, ch).catch(e => toast('Recording failed: ' + e.message));
   engine.onRecState = () => { renderTracks(); if (S.tab === 'REC' && !S.setup) renderPageExtra(); };
   engine.onRecTrig = (t, time) => {
@@ -1008,6 +1025,7 @@ function openPatternSettings() {
 function openMenu() {
   openSheet('OCTATRICK', `<div class="menu">
     <button id="mProjects">▤ Projects<small>${esc(S.project.name)} is open · switch, duplicate, back up, delete</small></button>
+    <button id="mFinish">✓ Finish a track<small>${S.project.fin ? 'Continue where you left off' : 'Turn a loop into a full techno track, step by step'}</small></button>
     <button id="mExport">⇪ Export to Octatrack<small>Banks, parts, patterns, scenes, p-locks, samples + slices</small></button>
     <button id="mLibrary">♪ Sample library<small>All your samples, kept across projects · prelisten, import packs</small></button>
     <button id="mSamples">◉ Project samples<small>${S.project.samples.length} / 128 slots · record, slice, loop</small></button>
@@ -1016,6 +1034,7 @@ function openMenu() {
     <button id="mHelp">? How it works</button>
   </div>
   <p class="note">Octatrick build ${BUILD}</p>`);
+  $('mFinish').onclick = () => finisher.open();
   $('mExport').onclick = openExport;
   $('mSamples').onclick = () => openSamples(false);
   $('mLibrary').onclick = () => openLibrary(false);
@@ -1038,7 +1057,7 @@ async function openProjects() {
     <div class="row"><button id="pjNew">＋ New project</button><button id="pjOpen">⇧ Open backup</button></div>
     <input type="file" id="pjFile" hidden>
     <ul class="samples projects">${list.map(m => `<li data-pid="${esc(m.id)}" class="${m.id === S.project.id ? 'cur' : ''}">
-      <span class="nm">${esc(m.name)}<small>${m.id === S.project.id ? 'open now · ' : ''}${Math.round(Number(m.bpm) || 0)} BPM · ${Number(m.samples) || 0} samples · ${when(m.changed)}</small></span>
+      <span class="nm">${esc(m.name)}<small>${m.id === S.project.id ? 'open now · ' : ''}${Math.round(Number(m.bpm) || 0)} BPM · ${Number(m.samples) || 0} samples · ${m.fin ? { active: 'in progress · ', parked: 'parked · ', done: 'finished · ' }[m.fin] || '' : ''}${when(m.changed)}</small></span>
       <button data-pact="backup">BACKUP</button><button data-pact="copy" aria-label="Duplicate">⧉</button><button data-pact="del" aria-label="Delete">🗑</button></li>`).join('')}</ul>
     <div id="pjOut"></div>
     <p class="note">Tap a project to open it. Changes are saved automatically. BACKUP makes one file with the project and its samples; keep it in Files or iCloud, and open it again here or on another phone. Projects and samples are only on this phone until you do.</p>`);
@@ -1159,6 +1178,7 @@ function openHelp() {
     <p><b>REC</b> page: record the mic, a track or MAIN (resampling) into the track's buffer R1–R8. USE plays it, SAVE keeps it (project + library). Recorder trigs: select a step, tap ● REC in the step bar. Tap REC again for REC SETUP.</p>
     <p><b>Sample library</b> (☰ › Sample library, or the sample button on SRC): import files, folders or ZIP packs once; tap a sample to prelisten, <b>USE</b> to put it on the track.</p>
     <p><b>FILL</b>: hold while playing. Pattern settings (length, per-track mode, scale, swing): tap the length button.</p>
+    <p><b>Finish a track</b> (☰): pick a techno style and turn the open pattern into a full arrangement, or start a new project with one. Pattern 16 of its bank is the main loop, patterns 1–8 are the sections. 14 short timed steps lead to the export; the button next to FILL shows the step or the time left.</p>
     <p><b>Export</b> writes a complete Octatrack project to a ZIP. Octatrick's sound engine is an approximation of the Octatrack, so effects sound similar, not identical.</p>
   </div>`);
 }
@@ -1775,6 +1795,16 @@ const live = setupLive({
   S, engine, $, trk, part, save, toast, trackLabel, renderTrigTools,
   onSteps: () => { renderGrid(); lastKey = ''; },
   leaveStep: () => { if (S.sel !== null || S.trigPaste) { S.sel = null; S.trigPaste = null; renderStepbar(); renderParams(); } },
+});
+const finisher = setupFinisher({
+  S, engine, $, esc, openSheet, closeSheet, toast, save, patName, pat, part, trackLabel, patternEmpty, renderHeader, busyRecording, styleProject, openExport,
+  listProjects: async () => { await flushSave(); return store.listProjects(); },
+  goTo: (b, i) => { ensureBank(S.project, b); Object.assign(S, { bank: b, pattern: i, sel: null, page: 0 }); syncEngine(); renderAll(); },
+  snapshot: (label, b, apply) => {
+    const bk = ensureBank(S.project, b);
+    PS.undo = { label, bankIdx: b, patterns: JSON.stringify(bk.patterns), parts: JSON.stringify(bk.parts) };
+    apply(); save(); renderAll();
+  },
 });
 bind();
 boot().catch(e => { console.error(e); toast('Startup failed: ' + e.message, 10000); });

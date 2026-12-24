@@ -42,7 +42,7 @@ async function tx(store, mode, fn) {
 }
 
 // ---- projects: 'project:<id>' holds the data, 'meta:<id>' the line shown in the project list ----
-const metaOf = p => ({ id: p.id, name: p.name, bpm: p.bpm, samples: p.samples.length, changed: p.changed || 0 });
+const metaOf = p => ({ id: p.id, name: p.name, bpm: p.bpm, samples: p.samples.length, changed: p.changed || 0, fin: p.fin ? p.fin.status : null });
 const all = prefix => IDBKeyRange.bound(prefix, prefix + '\uffff');
 export const currentId = () => tx('kv', 'readonly', s => s.get('current'));
 export const setCurrent = id => tx('kv', 'readwrite', s => s.put(id, 'current'));

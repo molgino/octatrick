@@ -67,6 +67,12 @@ runs full-screen and offline. Everything is saved on the phone automatically.
   **●** on and the sequencer running, hits become trigs (with pitch or slice locks) and knob moves become
   parameter locks. QUANTIZE (off keeps the timing as micro-timing), CLICK (metronome), ↶ TAKE (undo)
 - **Tuner** in the top display: note and cents of the selected track's sound, before effects
+- **Finish a track** (☰): turns one pattern into a full techno arrangement in one of eight styles (dub to
+  hard, 122–150 BPM), or starts a new project with one. Pattern 16 of the bank is the main loop, patterns
+  1–8 are the sections; UPDATE SECTIONS rebuilds them from the main loop. PLAY TRACK plays them in a
+  row with FILL on the last round of each. 14 short timed steps, a fix list, an idea box and a limit of two
+  tracks in progress help to get to the end. The arrangement itself is not in the export yet: the app
+  shows a table to enter in the Octatrack's arranger
 - **Projects**: keep several on the phone, switch, duplicate, delete, and make **backup files** (project and
   samples in one ZIP) that open again in Octatrick on any phone
 - **Export to Octatrack**: one ZIP with everything the Octatrack needs

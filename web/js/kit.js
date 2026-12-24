@@ -142,6 +142,23 @@ function bass() {
   return normalize(a);
 }
 
+// soft minor chord, eight seconds long (track finisher)
+export function padSound() {
+  const a = buf(8);
+  const fr = [48, 48.08, 55, 60, 63.06, 67].map(n => 440 * Math.pow(2, (n - 69) / 12));
+  const ph = fr.map(() => Math.random());
+  let y1 = 0, y2 = 0;
+  for (let i = 0; i < a.length; i++) {
+    const t = i / SR;
+    let s = 0;
+    for (let k = 0; k < fr.length; k++) { ph[k] = (ph[k] + fr[k] / SR) % 1; s += ph[k] * 2 - 1; }
+    const g = 1 - Math.exp(-2 * Math.PI * (350 + 500 * Math.sin(Math.PI * t / 8)) / SR);
+    y1 += g * (s - y1); y2 += g * (y1 - y2);
+    a[i] = y2 * Math.min(1, t / 0.6) * Math.min(1, (8 - t) / 1.5);
+  }
+  return { name: 'pad', data: normalize(a, 0.7) };
+}
+
 // A four-slice chain (kick / snare / hat / clap) — shows off Octatrack-style slicing.
 function chain(parts) {
   const total = parts.reduce((n, p) => n + p.length, 0);

@@ -62,6 +62,12 @@ runs full-screen and offline. Everything is saved on the phone automatically.
   LOOP, QREC (start on the step grid while playing), QPL, FIN and FOUT are on REC SETUP (tap REC again).
   **USE** plays the buffer on the track (or as a sample lock); **SAVE** copies it into the project pool
   and the library's *Recordings* folder
+- **One screen**: 2 rows of 8 steps with the knobs right below, no scrolling
+- **Pads and live recording**: TRACKS, NOTES (−12…+12 semitones) and SLICES turn the steps into pads. With
+  **●** on and the sequencer running, hits become trigs (with pitch or slice locks) and knob moves become
+  parameter locks. QUANTIZE (off keeps the timing as micro-timing), CLICK (metronome), ↶ TAKE (undo)
+- **Projects**: keep several on the phone, switch, duplicate, delete, and make **backup files** (project and
+  samples in one ZIP) that open again in Octatrick on any phone
 - **Export to Octatrack**: one ZIP with everything the Octatrack needs
 
 ## Exporting to the Octatrack

@@ -13,10 +13,12 @@ import { decodeTo44k, startRecording, trimSilence } from './importer.js';
 import { buildExport, encodeWav, otName } from './export.js';
 import * as lib from './library.js';
 import { bindKnobs, knobSvg } from './knob.js';
+import { makeBackup, openBackup } from './backup.js';
+import { L, setupLive } from './live.js';
 import { bindPad, closePad, openPad, padOpen } from './valuepad.js';
 
 // Shown in the menu so you can check which version is running
-const BUILD = '2026-12-23 · v13';
+const BUILD = '2026-12-24 · v14';
 
 const $ = id => document.getElementById(id);
 const engine = new Engine();
@@ -53,6 +55,7 @@ const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;',
 // ---------- persistence ----------
 let saveTimer;
 function save() {
+  S.project.changed = Date.now();
   clearTimeout(saveTimer);
   saveTimer = setTimeout(flushSave, 400);
 }
@@ -67,6 +70,12 @@ function flushSave() {
 async function channelsFor(id) {
   if (!audioCache.has(id)) audioCache.set(id, await store.loadAudio(id));
   return audioCache.get(id);
+}
+
+// the open project no longer uses this audio; a duplicate of the project may still need it
+async function dropAudio(id) {
+  await flushSave();
+  if (S.project.sharesAudio) await store.releaseAudio([id]); else await store.deleteAudio(id);
 }
 
 async function addSample(name, channels, slices) {
@@ -86,22 +95,57 @@ function resetClips() {
   Object.assign(PS, { undo: null, tool: 'select' });
 }
 
-async function freshProject(withDemo, keepAudio = false) {
-  if (!keepAudio) await store.clearAudio();
+// Make p the open project. Its audio is loaded from the phone's storage.
+async function adopt(p) {
+  if (engine.playing) engine.stop();
+  live.arm(false);
+  L.take = null;
+  resetClips();
+  Object.assign(S, { project: p, bank: 0, pattern: 0, track: 0, sel: null, scn: null, page: 0 });
+  Object.assign(engine, { project: p, bank: 0, patternIndex: 0 });
+  engine.ensure(); // only now: its timers need a project
   audioCache.clear();
   engine.clearBuffers();
-  resetClips();
-  S.project = newProject([], !withDemo);
-  engine.project = S.project;
-  if (withDemo) {
-    for (const k of factoryKit()) S.project.samples[await addSample(k.name, [k.data], k.slices)].lib = 'factory:' + k.name;
-    demoGroove(S.project);
-    S.project.name = 'OCTATRICK DEMO';
+  let missing = 0;
+  for (const s of [...p.samples, ...p.rec.filter(Boolean)]) {
+    const ch = await channelsFor(s.id);
+    if (ch) engine.setBuffer(s.id, ch); else missing++;
   }
-  Object.assign(S, { bank: 0, pattern: 0, track: 0, sel: null, scn: null, page: 0 });
-  syncEngine();
+  await store.setCurrent(p.id);
+  if (missing) toast(`${missing} sample${missing === 1 ? ' is' : 's are'} missing on this phone`, 5000);
+}
+
+async function freeName(name) {
+  const used = new Set((await store.listProjects()).map(m => m.name));
+  let n = 2, out = name;
+  while (used.has(out)) out = `${name.slice(0, 20)} ${n++}`;
+  return out;
+}
+
+async function freshProject(withDemo) {
+  await flushSave();
+  const p = newProject([], !withDemo);
+  p.id = uid();
+  p.name = await freeName(withDemo ? 'OCTATRICK DEMO' : p.name);
+  await adopt(p);
+  if (withDemo) {
+    for (const k of factoryKit()) p.samples[await addSample(k.name, [k.data], k.slices)].lib = 'factory:' + k.name;
+    demoGroove(p);
+  }
   save();
   await flushSave();
+}
+
+const busyRecording = () => engine.st.some((_, n) => engine.recState(n) === 'rec');
+
+async function openProject(id) {
+  if (busyRecording()) { toast('Stop the recording first'); return false; }
+  await flushSave();
+  let p = null;
+  try { p = migrate(await store.loadProject(id)); } catch (e) { console.warn(e); }
+  if (!p) { toast('This project cannot be read. It was left unchanged.', 5000); return false; }
+  await adopt(p);
+  return true;
 }
 
 function syncEngine() {
@@ -110,31 +154,31 @@ function syncEngine() {
 
 async function boot() {
   // Never overwrite a stored project just because it could not be read this time.
-  let raw;
-  try { raw = await store.loadProject(); } catch (e) {
+  let raw, legacy = false, list;
+  try {
+    list = await store.listProjects();
+    const id = await store.currentId();
+    raw = id && await store.loadProject(id);
+    if (!list.length) { // first start, or coming from a build with a single project
+      raw = await store.loadLegacy();
+      legacy = !!raw;
+    }
+  } catch (e) {
     console.error(e);
-    openSheet('STORAGE NOT AVAILABLE', `<p class="note">The phone did not let Octatrick open its storage (${esc(e.message || e)}). Your project has not been changed. Close the app completely and open it again.</p><div class="row"><button id="bootRetry" class="key accent">TRY AGAIN</button></div>`);
+    openSheet('STORAGE NOT AVAILABLE', `<p class="note">The phone did not let Octatrick open its storage (${esc(e.message || e)}). Your projects have not been changed. Close the app completely and open it again.</p><div class="row"><button id="bootRetry" class="key accent">TRY AGAIN</button></div>`);
     $('bootRetry').onclick = () => location.reload();
     return;
   }
   let p = null;
   try { p = migrate(raw); } catch (e) { console.warn(e); }
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-  engine.ensure();
   if (p) {
-    S.project = p;
-    engine.project = p;
-    for (const s of [...p.samples, ...p.rec.filter(Boolean)]) {
-      const ch = await channelsFor(s.id);
-      if (ch) engine.setBuffer(s.id, ch);
-    }
-    save();
-  } else if (raw) {
-    await store.keepBroken(raw);
-    await freshProject(true, true);
-    toast('Your saved project could not be read. A copy was kept on this phone; the demo is loaded instead.', 9000);
+    if (legacy) { p.id = uid(); p.changed = Date.now(); await store.saveProject(p); }
+    await adopt(p);
   } else {
-    await freshProject(true);
+    await freshProject(!list.length); // the demo only on the very first start
+    if (raw) toast('Your project could not be read. It was left unchanged; a new one is open instead.', 9000);
+    else if (list.length) toast('Pick a project in ☰ › Projects');
   }
   syncEngine();
   engine.onPatternChange = (b, i) => { S.bank = b; S.pattern = i; S.sel = null; renderAll(); };
@@ -167,6 +211,7 @@ function buildStatic() {
 function renderAll() {
   closePad();
   renderHeader(); renderTracks(); renderGrid(); renderStepbar(); renderScenes(); renderParams();
+  live.render();
 }
 
 function renderHeader() {
@@ -228,6 +273,8 @@ function renderGrid() {
     if (st && st.micro) tags.push(st.micro > 0 ? '›' : '‹');
     b.querySelector('.c').textContent = tags.join(' ');
   });
+  // all steps in miniature above the pads
+  if (L.mode !== 'steps') $('strip').innerHTML = Array.from({ length: len }, (_, i) => `<i class="${steps[i] ? (steps[i].kind === 'lock' ? 'lock' : 'trig') : ''}${i % 4 ? '' : ' beat'}"></i>`).join('');
 }
 
 // trig tools under the grid: copy / paste / clear the visible page, undo, paste mode, follow
@@ -235,6 +282,7 @@ function snapTrack(tag) {
   S.trigUndo = { tag, b: S.bank, p: S.pattern, t: S.track, steps: JSON.stringify(patTrack().steps), rec: JSON.stringify(patTrack().rec || {}) };
 }
 function renderTrigTools() {
+  if (L.mode !== 'steps') return; // the row shows the pad tools
   const el = $('hint');
   if (S.trigPaste) {
     el.innerHTML = `<span class="tt-msg">Tap steps to paste the trig</span><button id="ttUndo" ${S.trigUndo ? '' : 'disabled'} aria-label="Undo">↶</button><button id="ttDone" class="key accent">DONE</button>`;
@@ -295,6 +343,7 @@ function bindTrigTools() {
 
 function renderStepbar() {
   $('stepbar').classList.toggle('hidden', S.sel === null);
+  $('scenebar').classList.toggle('hidden', S.sel !== null); // scenes can't be edited from a step
   $('hint').classList.toggle('hidden', S.sel !== null || !!S.scn);
   renderTrigTools();
   if (S.sel === null) return;
@@ -343,11 +392,10 @@ function renderPageExtra() {
         : t.sample >= 0 ? `${slotLabel(t.sample)}: ${esc(s ? s.name : 'empty')}` : 'Choose sample…'}</button>`;
     }
     const smp = sampleAt(S.project, st && st.locks.slot !== undefined ? st.locks.slot : t.sample);
-    box.innerHTML = `<div class="r">${sel('machineSel', MACHINE_KEYS.map(k => [k, MACHINES[k].label]), t.machine, S.sel !== null || S.scn ? 'disabled' : '')}
-        ${sampleMachine ? `<button id="editSample" ${smp ? '' : 'disabled'}>✂ EDIT</button>` : ''}</div>
-      ${sampleBtn ? `<div class="r">${sampleBtn}</div>` : ''}
+    box.innerHTML = `<div class="r src">${sel('machineSel', MACHINE_KEYS.map(k => [k, MACHINES[k].label]), t.machine, S.sel !== null || S.scn ? 'disabled' : '')}
+        ${sampleBtn}${sampleMachine ? `<button id="editSample" aria-label="Audio editor" ${smp ? '' : 'disabled'}>✂</button>` : ''}</div>
       ${sampleMachine && !S.setup && smp && smp.slices.length && S.sel === null ? `<div class="r"><button id="linLocks">LINEAR LOCKS</button><button id="rndLocks">RANDOM LOCKS</button></div>` : ''}
-      ${sampleMachine && !S.setup ? `<p class="setupline">LOOP ${SRC_SETUP[0].opts[t.loop]} · SLIC ${t.sliceMode ? 'ON' : 'OFF'} · LEN ${SRC_SETUP[2].opts[t.lenMode || 0]} · RATE ${SRC_SETUP[3].opts[t.rateMode]} · TSTR ${SRC_SETUP[4].opts[t.tstr]} <small>— tap SRC again for setup</small></p>` : ''}
+      ${sampleMachine && !S.setup ? `<p class="setupline one">⚙ LOOP ${SRC_SETUP[0].opts[t.loop]} · SLIC ${t.sliceMode ? 'ON' : 'OFF'} · LEN ${SRC_SETUP[2].opts[t.lenMode || 0]} · RATE ${SRC_SETUP[3].opts[t.rateMode]} · TSTR ${SRC_SETUP[4].opts[t.tstr]}</p>` : ''}
       ${t.machine === 'thru' ? '<p class="note">THRU plays the phone\'s microphone/input through this track\'s AMP and FX when a trig fires.</p>' : ''}
       ${t.machine === 'neighbor' ? '<p class="note">NEIGHBOR processes the previous track\'s output with this track\'s AMP and FX.</p>' : ''}
       ${t.machine === 'pickup' ? '<p class="note">PICKUP (looper) is exported to the Octatrack but not playable in Octatrick yet.</p>' : ''}`;
@@ -483,7 +531,7 @@ function applySetup(el) {
   const v = Number(el.value);
   if (kind === 'src') {
     if (a === 'sliceMode') {
-      if (v && !sliceCount(t)) toast('This sample has no slices yet — make them in the audio editor (✂ EDIT)');
+      if (v && !sliceCount(t)) toast('This sample has no slices yet — make them in the audio editor (✂)');
       t.sliceMode = !!v; setParam(t, 1, 0);
     } else t[a] = v;
   } else if (kind === 'amp') t.ampSetup[Number(a)] = v;
@@ -514,7 +562,9 @@ function sliderHtml(id, label, v, max, disp, o) {
 
 // playhead
 let lastKey = '';
+const markStrip = cur => { if (L.mode !== 'steps') [...$('strip').children].forEach((x, i) => x.classList.toggle('play', i === cur)); };
 function frame() {
+  live.writeKnob();
   const steps = engine.currentSteps();
   const playingHere = engine.playing && engine.bank === S.bank && engine.patternIndex === S.pattern;
   const cur = playingHere ? steps[S.track] : -1;
@@ -527,6 +577,7 @@ function frame() {
     }
     [...$('grid').children].forEach((b, k) => b.classList.toggle('play', S.page * 16 + k === cur));
     [...$('pages').children].forEach((b, i) => b.classList.toggle('playing', cur >= 0 && Math.floor(cur / 16) === i));
+    markStrip(cur);
   }
   requestAnimationFrame(frame);
 }
@@ -599,7 +650,7 @@ function bind() {
 
   longPress($('tracks'), '[data-track]', b => {
     S.track = Number(b.dataset.track);
-    if (!engine.playing && !S.scn) engine.preview(S.track);
+    if (!engine.playing && !S.scn && !L.armed) engine.preview(S.track);
     S.sel = null;
     if (S.page >= Math.ceil(trackLen() / 16)) S.page = 0;
     renderAll();
@@ -700,6 +751,7 @@ function bind() {
       return;
     }
     const i = Number(id);
+    if (!sc && S.sel === null && live.knob(i, v)) { e.target.parentElement.querySelector('b').textContent = paramRange(t, i).fmt(v); return; }
     if (sc) sc.tracks[S.track][i] = v;
     else if (S.sel !== null) {
       const steps = patTrack().steps;
@@ -717,6 +769,7 @@ function bind() {
       if (!engine.playing) engine.preview(S.track, null);
       return;
     }
+    if (live.knobEnd()) { renderGrid(); renderParams(); return; } // recorded as locks: the track keeps its own value
     renderGrid(); renderStepbar();
     if (!engine.playing && !S.scn && S.tab !== 'LFO') engine.preview(S.track, S.sel !== null ? patTrack().steps[S.sel] : null);
     renderParams();
@@ -740,6 +793,7 @@ function bind() {
 
   // page extras (machine, sample, slice, LFO setup, FX type, mute)
   $('pageExtra').addEventListener('click', e => {
+    if (e.target.closest('.setupline') && !S.setup) { S.setup = true; closePad(); renderHeader(); renderParams(); return; }
     if (e.target.closest('#pickSample')) openLibrary(true);
     if (e.target.closest('#editSample')) {
       const st = S.sel !== null ? patTrack().steps[S.sel] : null;
@@ -951,6 +1005,7 @@ function openPatternSettings() {
 
 function openMenu() {
   openSheet('OCTATRICK', `<div class="menu">
+    <button id="mProjects">▤ Projects<small>${esc(S.project.name)} is open · switch, duplicate, back up, delete</small></button>
     <button id="mExport">⇪ Export to Octatrack<small>Banks, parts, patterns, scenes, p-locks, samples + slices</small></button>
     <button id="mLibrary">♪ Sample library<small>All your samples, kept across projects · prelisten, import packs</small></button>
     <button id="mSamples">◉ Project samples<small>${S.project.samples.length} / 128 slots · record, slice, loop</small></button>
@@ -962,15 +1017,128 @@ function openMenu() {
   $('mExport').onclick = openExport;
   $('mSamples').onclick = () => openSamples(false);
   $('mLibrary').onclick = () => openLibrary(false);
-  $('mNew').onclick = async () => {
-    if (!confirm('Start a new project? The current one will be replaced (export it first if you want to keep it).')) return;
-    engine.stop(); await freshProject(false); closeSheet(); renderAll();
+  $('mProjects').onclick = openProjects;
+  const create = async demo => {
+    if (busyRecording()) { toast('Stop the recording first'); return; }
+    try { await freshProject(demo); closeSheet(); renderAll(); toast(`${S.project.name} created. Your other projects are in ☰ › Projects`, 4000); } catch (e) { toast('Could not create the project: ' + e.message); }
   };
-  $('mDemo').onclick = async () => {
-    if (!confirm('Replace the current project with the demo?')) return;
-    engine.stop(); await freshProject(true); closeSheet(); renderAll();
-  };
+  $('mNew').onclick = () => create(false);
+  $('mDemo').onclick = () => create(true);
   $('mHelp').onclick = openHelp;
+}
+
+// ---------- projects ----------
+async function openProjects() {
+  await flushSave();
+  const list = await store.listProjects();
+  const when = t => (t ? new Date(t).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
+  const body = openSheet('PROJECTS', `
+    <div class="row"><button id="pjNew">＋ New project</button><button id="pjOpen">⇧ Open backup</button></div>
+    <input type="file" id="pjFile" hidden>
+    <ul class="samples projects">${list.map(m => `<li data-pid="${esc(m.id)}" class="${m.id === S.project.id ? 'cur' : ''}">
+      <span class="nm">${esc(m.name)}<small>${m.id === S.project.id ? 'open now · ' : ''}${Math.round(Number(m.bpm) || 0)} BPM · ${Number(m.samples) || 0} samples · ${when(m.changed)}</small></span>
+      <button data-pact="backup">BACKUP</button><button data-pact="copy" aria-label="Duplicate">⧉</button><button data-pact="del" aria-label="Delete">🗑</button></li>`).join('')}</ul>
+    <div id="pjOut"></div>
+    <p class="note">Tap a project to open it. Changes are saved automatically. BACKUP makes one file with the project and its samples; keep it in Files or iCloud, and open it again here or on another phone. Projects and samples are only on this phone until you do.</p>`);
+  const fail = what => e => { console.error(e); toast(`${what}: ${e.message || e}`, 6000); };
+  $('pjNew').onclick = async () => {
+    if (busyRecording()) { toast('Stop the recording first'); return; }
+    await freshProject(false).then(() => { closeSheet(); renderAll(); }, fail('Could not create the project'));
+  };
+  $('pjOpen').onclick = () => $('pjFile').click();
+  $('pjFile').onchange = async e => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    toast('Opening backup…', 60000);
+    await restoreBackup(f).then(name => { renderAll(); openProjects(); toast(`${name} restored`); }, fail('Could not open the backup'));
+  };
+  let busy = false;
+  body.querySelector('.projects').onclick = async e => {
+    const li = e.target.closest('[data-pid]');
+    if (!li || busy) return;
+    const id = li.dataset.pid, m = list.find(x => x.id === id), act = e.target.dataset.pact;
+    busy = true;
+    try {
+      if (!act) { if (id === S.project.id || await openProject(id)) { closeSheet(); renderAll(); } }
+      else if (act === 'copy') { await duplicateProject(id); openProjects(); }
+      else if (act === 'backup') await backupProject(id);
+      else if (act === 'del') {
+        if (!confirm(`Delete "${m.name}" from this phone? This can't be undone. Make a backup first if you may want it again.`)) return;
+        if (await removeProject(id, list)) { renderAll(); openProjects(); }
+      }
+    } catch (err) { fail('That did not work')(err); } finally { busy = false; }
+  };
+}
+
+const storedProject = async id => (id === S.project.id ? S.project : store.loadProject(id));
+
+async function duplicateProject(id) {
+  const src = await storedProject(id);
+  src.sharesAudio = true; // both use the same audio: it is kept until neither needs it
+  const copy = JSON.parse(JSON.stringify(src));
+  copy.id = uid();
+  copy.name = await freeName(src.name);
+  copy.changed = Date.now();
+  await store.saveProject(src);
+  await store.saveProject(copy);
+  toast(`${copy.name} created`);
+}
+
+async function removeProject(id, list) {
+  const gone = await storedProject(id);
+  if (id === S.project.id) {
+    if (busyRecording()) { toast('Stop the recording first'); return false; }
+    const next = list.find(m => m.id !== id);
+    if (!next || !await openProject(next.id)) await freshProject(false);
+  }
+  await store.deleteProject(id);
+  if (gone && Array.isArray(gone.samples)) await store.releaseAudio([...gone.samples, ...(gone.rec || [])].filter(Boolean).map(s => s.id));
+  toast('Project deleted');
+  return true;
+}
+
+async function backupProject(id) {
+  toast('Making the backup…', 60000);
+  const p = migrate(JSON.parse(JSON.stringify(await storedProject(id))));
+  if (!p) throw new Error('the project cannot be read');
+  const blob = await makeBackup(p, store.loadAudio);
+  const file = new File([blob], `${otName(p.name)}_${new Date().toISOString().slice(0, 10)}.octatrick.zip`, { type: 'application/zip' });
+  const out = $('pjOut');
+  if (!out) return;
+  const canShare = !!(navigator.share && navigator.canShare && navigator.canShare({ files: [file] }));
+  out.innerHTML = `<div class="row"><a class="key big" style="text-align:center;text-decoration:none" id="pjDl" href="${URL.createObjectURL(blob)}" download="${file.name}">⬇ ${esc(p.name)} (${(blob.size / 1048576).toFixed(1)} MB)</a>${canShare ? '<button class="big" id="pjShare">Save to Files / Share…</button>' : ''}</div>`;
+  if (canShare) $('pjShare').onclick = () => navigator.share({ files: [file] }).catch(() => {});
+  toast('Backup ready: save it below');
+  out.scrollIntoView({ block: 'nearest' });
+}
+
+async function restoreBackup(file) {
+  if (busyRecording()) throw new Error('stop the recording first');
+  const { project, audio } = await openBackup(file);
+  const p = migrate(project);
+  const okTrack = t => MACHINES[t.machine] && FX[t.fx1] && FX[t.fx2];
+  if (!p || !p.banks[0] || !(p.bpm >= 30 && p.bpm <= 300) || !p.banks.every(b => !b || b.parts.every(x => x.tracks.every(okTrack)))) throw new Error('the project data is damaged');
+  const ids = new Map(); // new audio ids, so nothing on this phone is touched
+  try {
+    for (const a of audio) { const id = uid(); ids.set(a.id, id); await store.saveAudio(id, await a.load()); }
+    const inLib = new Set((await lib.list()).map(m => m.id));
+    for (const s of [...p.samples, ...p.rec.filter(Boolean)]) {
+      if (!ids.has(s.id)) throw new Error(`the audio of "${s.name}" is not in the backup`);
+      s.id = ids.get(s.id);
+      if (s.lib && !inLib.has(s.lib)) delete s.lib;
+    }
+    delete p.sharesAudio;
+    p.id = uid();
+    p.name = await freeName(String(p.name || 'BACKUP').slice(0, 24));
+    p.changed = Date.now();
+    await store.saveProject(p);
+  } catch (e) {
+    for (const id of ids.values()) await store.deleteAudio(id).catch(() => {});
+    throw e;
+  }
+  await openProject(p.id);
+  return p.name;
 }
 
 function openHelp() {
@@ -982,7 +1150,9 @@ function openHelp() {
     <p><b>Steps</b>: tap = trig. <b>Hold a step</b> to edit it: knobs now set <b>parameter locks</b> (green), plus trig type (TRIG / LOCK TRIG), <b>condition</b>, <b>µTIME</b> (micro timing), trig <b>count</b> and <b>SLIDE</b>.</p>
     <p><b>Scenes</b>: pick scene A and B, then move the <b>crossfader</b>. Tap <b>SCN</b> to edit scene A (again for B): knobs then lock values into the scene (purple); MIX › LEVEL sets the scene volume (XLV).</p>
     <p><b>Setup pages</b>: tap the active page (SRC, AMP, LFO, FX1, FX2) again — like double-pressing it on the Octatrack — for its SETUP: LOOP, SLIC, LEN, RATE, TSTR, TSNS; AMP envelope; LFO destinations; effect setups.</p>
-    <p><b>Audio editor</b> (✂ EDIT on SRC, or ✂ in Project samples): TRIM start/end/loop point, SLICE (grid, add, delete, auto, drag markers), ATTRIBUTES (loop mode, timestretch, trig quant, gain, original tempo).</p>
+    <p><b>Playing and recording</b>: TRACKS, NOTES and SLICES turn the steps into pads. Tap <b>●</b> and ▶, then play: hits become trigs (NOTES and SLICES with a pitch or slice lock). Turning a knob while recording writes parameter locks to the steps that pass. QUANTIZE off keeps your timing as µTIME, CLICK is a metronome, ↶ TAKE removes everything since you tapped ●.</p>
+    <p><b>Projects</b> (☰ › Projects): keep several, duplicate them, and make backup files you can open again.</p>
+    <p><b>Audio editor</b> (✂ on SRC, or ✂ in Project samples): TRIM start/end/loop point, SLICE (grid, add, delete, auto, drag markers), ATTRIBUTES (loop mode, timestretch, trig quant, gain, original tempo).</p>
     <p><b>REC</b> page: record the mic, a track or MAIN (resampling) into the track's buffer R1–R8. USE plays it, SAVE keeps it (project + library). Recorder trigs: select a step, tap ● REC in the step bar. Tap REC again for REC SETUP.</p>
     <p><b>Sample library</b> (☰ › Sample library, or the sample button on SRC): import files, folders or ZIP packs once; tap a sample to prelisten, <b>USE</b> to put it on the track.</p>
     <p><b>FILL</b>: hold while playing. Pattern settings (length, per-track mode, scale, swing): tap the length button.</p>
@@ -1417,10 +1587,11 @@ async function storeRecording(n, ch) {
   await store.saveAudio(id, ch);
   audioCache.set(id, ch);
   engine.setBuffer(id, ch);
-  if (old) { store.deleteAudio(old.id).catch(() => {}); audioCache.delete(old.id); engine.dropBuffer(old.id); }
+  if (old) { audioCache.delete(old.id); engine.dropBuffer(old.id); }
   const set = engine.track(n).rec;
   S.project.rec[n] = normalizeSample({ id, name: `R${n + 1}`, frames: ch[0].length, channels: ch.length, slices: [], loopMode: set.loop ? 1 : 0 });
   save();
+  if (old) dropAudio(old.id).catch(() => {});
   renderTracks();
   if (S.tab === 'REC' && !S.setup) renderPageExtra();
   toast(`R${n + 1}: ${(ch[0].length / 44100).toFixed(2)} s recorded`);
@@ -1559,10 +1730,9 @@ async function deleteSample(i) {
     }
   }
   save();
-  await flushSave(); // the project no longer uses it: now the audio can go
   audioCache.delete(s.id);
   engine.dropBuffer(s.id);
-  await store.deleteAudio(s.id);
+  await dropAudio(s.id);
 }
 
 function openExport() {
@@ -1598,6 +1768,11 @@ function openExport() {
 }
 
 // ---------- start ----------
+const live = setupLive({
+  S, engine, $, trk, part, save, toast, trackLabel, renderTrigTools,
+  onSteps: () => { renderGrid(); lastKey = ''; },
+  leaveStep: () => { if (S.sel !== null || S.trigPaste) { S.sel = null; S.trigPaste = null; renderStepbar(); renderParams(); } },
+});
 bind();
 boot().catch(e => { console.error(e); toast('Startup failed: ' + e.message, 10000); });
 

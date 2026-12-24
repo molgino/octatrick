@@ -37,7 +37,7 @@ export class Engine {
 
   freshTrackState() {
     return { step: 0, nextTime: 0, loop: 0, lastCond: false, locks: {}, slides: {}, pending: [],
-      trigTime: -1, trigs: [], lfoHeld: [0, 0, 0], voice: null, voices: [] };
+      trigTime: -1, trigs: [], log: [], skip: null, live: null, lfoHeld: [0, 0, 0], voice: null, voices: [] };
   }
 
   // ---------- setup ----------
@@ -222,6 +222,7 @@ export class Engine {
     const tr = this.track(t);
     let v = getParam(tr, i);
     const s = this.st[t];
+    if (s.live && s.live[i] !== undefined) return s.live[i]; // knob being turned in live recording
     const L = locks || s.locks;
     if (L && L[i] !== undefined) v = L[i];
     if (!locks && s.slides[i]) {
@@ -480,6 +481,7 @@ export class Engine {
 
   stop() {
     this.playing = false;
+    this.st.forEach(s => { s.live = null; s.skip = null; });
     this.nextPattern = null;
     clearInterval(this.timer);
     this.queue = [];
@@ -539,16 +541,62 @@ export class Engine {
       }
       this.st.forEach(s => { if (s.step !== 0 && !changed) s.loop++; s.step = 0; s.nextTime = T; });
     }
+    if (this.click && this.mStep % 4 === 0 && T > this.ctx.currentTime - 0.1) this.tick(T, this.mStep === 0);
     this.mStep++;
     this.mNext = T + this.baseStep() / SCALES[this.pattern().scale].f;
   }
+
+  // metronome click: straight to the output, so it is never resampled
+  tick(time, accent) {
+    const o = this.ctx.createOscillator(), g = this.ctx.createGain();
+    o.frequency.value = accent ? 1760 : 1175;
+    g.gain.setValueAtTime(accent ? 0.35 : 0.2, time);
+    g.gain.exponentialRampToValueAtTime(0.001, time + 0.05);
+    o.connect(g).connect(this.ctx.destination);
+    o.start(time); o.stop(time + 0.06);
+  }
+
+  // ---------- live playing ----------
+  // Play a track right now (pads). Sequenced trigs that are already scheduled still play.
+  padHit(t, locks = {}) {
+    this.ensure();
+    const time = this.ctx.currentTime + 0.003;
+    this.enqueueLocks(t, time, locks, {});
+    this.trigger(t, { locks }, time);
+  }
+
+  // The step closest to what is being heard now on track t: {bank, pattern, step, micro, next}.
+  // next = that step has not been scheduled yet.
+  liveStep(t) {
+    if (!this.playing) return null;
+    const s = this.st[t];
+    const at = this.ctx.currentTime - Math.min(0.3, this.ctx.outputLatency || this.ctx.baseLatency || 0);
+    const cands = [...s.log];
+    const wraps = this.mStep >= this.pattern().length && s.nextTime >= this.mNext - 1e-6;
+    if (!(wraps && this.nextPattern)) {
+      cands.push({ bank: this.bank, pattern: this.patternIndex, step: wraps ? 0 : s.step, time: s.nextTime, dur: this.baseStep() / this.trackScale(t), next: true });
+    }
+    let best = null, d = Infinity;
+    for (const c of cands) {
+      const swing = this.project.banks[c.bank].patterns[c.pattern].swing;
+      const heard = c.time + (c.step % 2 === 1 ? (swing / 50) * c.dur : 0);
+      if (Math.abs(at - heard) < d) { d = Math.abs(at - heard); best = { ...c, micro: Math.max(-23, Math.min(23, Math.round(((at - heard) / c.dur) * 24))) }; }
+    }
+    return best;
+  }
+  // the note was just played by hand: don't play it again when its step comes up in a moment
+  skipStep(t, c) { if (c.next) this.st[t].skip = { step: c.step, time: c.time }; }
 
   trackTick(t) {
     const s = this.st[t];
     const T = s.nextTime;
     const dur = this.baseStep() / this.trackScale(t);
     // steps missed while the timer was frozen (phone locked, app switched) are dropped, not played in a burst
-    if (T > this.ctx.currentTime - 0.1) this.playStep(t, s.step, T, dur);
+    const skip = s.skip && s.skip.step === s.step && Math.abs(s.skip.time - T) < 0.01;
+    if (skip) s.skip = null;
+    else if (T > this.ctx.currentTime - 0.1) this.playStep(t, s.step, T, dur);
+    s.log.push({ bank: this.bank, pattern: this.patternIndex, step: s.step, time: T, dur });
+    if (s.log.length > 24) s.log.shift();
     this.queue.push({ t, step: s.step, time: T });
     s.step++;
     if (s.step >= this.trackLen(t)) { s.step = 0; s.loop++; }
@@ -607,14 +655,18 @@ export class Engine {
       }
     }
     const locks = { ...step.locks };
-    const q = this.st[t].pending;
-    let at = q.length;
-    while (at > 0 && q[at - 1].time > time) at--; // micro timing can swap the order of two steps
-    q.splice(at, 0, { time, locks, slides });
+    this.enqueueLocks(t, time, locks, slides);
     if (step.kind === 'lock') return;
     if (tr.mute) return;
     const n = Math.max(1, Math.min(8, step.count || 1));
     for (let k = 0; k < n; k++) this.trigger(t, step, time + (k * dur) / n, dur / n);
+  }
+
+  enqueueLocks(t, time, locks, slides) {
+    const q = this.st[t].pending;
+    let at = q.length;
+    while (at > 0 && q[at - 1].time > time) at--; // micro timing can swap the order of two steps
+    q.splice(at, 0, { time, locks, slides });
   }
 
   // ---------- voices ----------
@@ -691,7 +743,7 @@ export class Engine {
     const rtim = ((p(5) + 1) / 80) * this.baseStep();
     for (let r = 0; r <= retrigs; r++) {
       this.playVoice(t, v, sec(start), sec(end - start), loopMode ? [sec(loopS), sec(loopE)] : null, rateAbs, time + r * rtim,
-        { atk, holdV, relV, vol: p(15), ptch: p(0), gain, lin: (tr.ampSetup || [1])[0] === 0 });
+        { chain: time, atk, holdV, relV, vol: p(15), ptch: p(0), gain, lin: (tr.ampSetup || [1])[0] === 0 });
     }
   }
 
@@ -725,7 +777,11 @@ export class Engine {
 
   playVoice(t, buf, start, len, loop, rateAbs, time, e) {
     const ctx = this.ctx;
-    this.release(t, time, 0.004);
+    const s = this.st[t];
+    this.release(t, time, 0.004, e.chain);
+    // a later trig that is already scheduled (while playing pads) takes over when it starts
+    const next = Math.min(...s.voices.filter(v => v.chain > e.chain).map(v => v.chain));
+    if (next <= time) return;
     const src = ctx.createBufferSource();
     src.buffer = buf;
     src.playbackRate.value = pitchRatio(e.ptch) * rateAbs;
@@ -751,8 +807,7 @@ export class Engine {
     src.connect(env).connect(vol).connect(this.chains[t].input);
     if (loop) src.start(time, start); else src.start(time, start, len);
     src.stop(end + 0.05);
-    const voice = { src, env, vol, end, rateAbs, gain: e.gain, start: time };
-    const s = this.st[t];
+    const voice = { src, env, vol, end, rateAbs, gain: e.gain, start: time, chain: e.chain };
     s.voices.push(voice);
     src.onended = () => {
       if (s.voice === voice) s.voice = null;
@@ -760,31 +815,36 @@ export class Engine {
       if (k >= 0) s.voices.splice(k, 1);
     };
     s.voice = voice;
+    if (Number.isFinite(next)) this.cut(voice, next, 0.004);
   }
 
   // Tracks are monophonic: a new voice at `time` cuts every voice of the track — also retrigs
   // that were scheduled ahead and haven't started yet (they would otherwise still play).
-  release(t, time, fade) {
+  // chain: leave voices of trigs after this time alone (default: cut everything).
+  release(t, time, fade, chain = Infinity) {
     const s = this.st[t];
-    for (const v of s.voices) {
-      if (v.cutAt !== undefined && v.cutAt <= time) continue;
-      try {
-        if (v.start >= time) {
-          v.src.stop(Math.max(time, this.ctx.currentTime)); // never starts
-        } else {
-          v.env.gain.cancelScheduledValues(time);
-          v.env.gain.setTargetAtTime(0, time, fade / 3);
-          v.src.stop(time + fade + 0.02);
-        }
-        v.cutAt = time;
-      } catch (e) { /* already stopped */ }
-    }
+    for (const v of s.voices) if (v.chain <= chain) this.cut(v, time, fade);
     s.voice = null;
+  }
+  cut(v, time, fade) {
+    if (v.cutAt !== undefined && v.cutAt <= time) return;
+    try {
+      if (v.start >= time) {
+        v.src.stop(Math.max(time, this.ctx.currentTime)); // never starts
+      } else {
+        v.env.gain.cancelScheduledValues(time);
+        v.env.gain.setTargetAtTime(0, time, fade / 3);
+        v.src.stop(time + fade + 0.02);
+      }
+      v.cutAt = time;
+    } catch (e) { /* already stopped */ }
   }
 
   preview(t, step) {
     this.ensure();
-    this.trigger(t, step || null, this.ctx.currentTime + 0.005);
+    const time = this.ctx.currentTime + 0.005;
+    this.enqueueLocks(t, time, step ? { ...step.locks } : {}, {});
+    this.trigger(t, step || null, time);
   }
 
   previewSample(index) {

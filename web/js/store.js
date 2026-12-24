@@ -41,14 +41,30 @@ async function tx(store, mode, fn) {
   }
 }
 
-export const loadProject = () => tx('kv', 'readonly', s => s.get('project'));
-export const saveProject = p => tx('kv', 'readwrite', s => s.put(p, 'project'));
-// a project this version can't read is kept aside instead of being overwritten
-export const keepBroken = p => tx('kv', 'readwrite', s => s.put(p, 'project-unreadable'));
+// ---- projects: 'project:<id>' holds the data, 'meta:<id>' the line shown in the project list ----
+const metaOf = p => ({ id: p.id, name: p.name, bpm: p.bpm, samples: p.samples.length, changed: p.changed || 0 });
+const all = prefix => IDBKeyRange.bound(prefix, prefix + '\uffff');
+export const currentId = () => tx('kv', 'readonly', s => s.get('current'));
+export const setCurrent = id => tx('kv', 'readwrite', s => s.put(id, 'current'));
+export const listProjects = async () => (await tx('kv', 'readonly', s => s.getAll(all('meta:')))).sort((a, b) => b.changed - a.changed);
+export const loadProject = id => tx('kv', 'readonly', s => s.get('project:' + id));
+export const saveProject = p => tx('kv', 'readwrite', s => { s.put(metaOf(p), 'meta:' + p.id); return s.put(p, 'project:' + p.id); });
+export const deleteProject = id => tx('kv', 'readwrite', s => { s.delete('meta:' + id); return s.delete('project:' + id); });
+// the single project of builds up to v13 (left in place as a fallback copy)
+export const loadLegacy = () => tx('kv', 'readonly', s => s.get('project'));
+
+// Delete audio that no stored project uses any more (duplicated projects share their audio).
+export async function releaseAudio(ids) {
+  const used = new Set();
+  for (const p of await tx('kv', 'readonly', s => s.getAll(all('project:')))) {
+    if (!Array.isArray(p.samples)) return; // can't tell what it uses: keep everything
+    for (const x of [...p.samples, ...(p.rec || [])]) if (x) used.add(x.id);
+  }
+  for (const id of ids) if (!used.has(id)) await deleteAudio(id);
+}
 export const loadAudio = id => tx('audio', 'readonly', s => s.get(id));
 export const saveAudio = (id, channels) => tx('audio', 'readwrite', s => s.put(channels, id));
 export const deleteAudio = id => tx('audio', 'readwrite', s => s.delete(id));
-export const clearAudio = () => tx('audio', 'readwrite', s => s.clear());
 
 // ---- sample library ----
 export const libList = () => tx('lib', 'readonly', s => s.getAll());

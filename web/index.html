@@ -26,14 +26,17 @@
 
   <section class="transport">
     <button id="playBtn" class="play" aria-label="Play">▶</button>
+    <button id="liveBtn" class="key livebtn" aria-label="Live recording">●</button>
     <button id="fillBtn" class="key">FILL</button>
     <button id="patBtn" class="key wide" aria-label="Pattern">A01</button>
-    <div class="pages" id="pages"></div>
     <button id="lenBtn" class="key" aria-label="Pattern length">16</button>
   </section>
 
   <section class="tracks" id="tracks"></section>
 
+  <section class="moderow"><div class="modes" id="modes"></div><div class="pages" id="pages"></div><div class="padnav hidden" id="padnav"></div></section>
+  <section class="strip hidden" id="strip"></section>
+  <section class="pads hidden" id="pads"></section>
   <section class="grid" id="grid"></section>
   <section class="trigtools" id="hint"></section>
 
@@ -54,7 +57,7 @@
     </div>
   </section>
 
-  <section class="scenebar">
+  <section class="scenebar" id="scenebar">
     <select id="sceneA" aria-label="Scene A"></select>
     <input type="range" id="xfade" min="0" max="127" value="0" aria-label="Crossfader">
     <select id="sceneB" aria-label="Scene B"></select>
